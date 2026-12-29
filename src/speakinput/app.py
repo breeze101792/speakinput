@@ -5,8 +5,11 @@ from __future__ import annotations
 import logging
 import os
 import queue
+import re
+import shutil
 import signal
 import sys
+import textwrap
 import threading
 import time
 from pathlib import Path
@@ -26,14 +29,23 @@ from speakinput.hotkey import (
 )
 from speakinput.injector import Injector, select_injector_with_fallback
 from speakinput.media import MediaController
+from speakinput.languages import apple_locale, sherpa_language, whisper_language
 from speakinput.models import (
     ModelDownloadError,
     ModelNotFoundError,
     ensure_model,
     resolve_for_language,
+    whisper_fallback_model,
 )
 from speakinput.silence import SilenceWatchdog, analyse_speech, trim_trailing_silence
-from speakinput.transcriber import Transcriber, WhisperCppTranscriber, _gpu_summary, create_transcriber
+from speakinput.transcriber import (
+    Transcriber,
+    TranscriberError,
+    WhisperCppTranscriber,
+    create_transcriber,
+    engine_available,
+    engine_gpu_summary,
+)
 
 log = logging.getLogger("speakinput")
 
@@ -97,6 +109,56 @@ def _dbg(enabled: bool, msg: str) -> None:
     """Print a debug line to stderr only when debug mode is on."""
     if enabled:
         print(f"[debug] {msg}", file=sys.stderr, flush=True)
+
+
+_BANNER_PADDING = 2
+_BANNER_MIN_COLUMNS = 40
+_BANNER_DEFAULT_COLUMNS = 80
+_BANNER_PROFILE_PREFIX = re.compile(r"^(  \d+  )")
+
+
+def _terminal_columns() -> int:
+    cols = shutil.get_terminal_size((_BANNER_DEFAULT_COLUMNS, 24)).columns
+    return max(_BANNER_MIN_COLUMNS, cols)
+
+
+def _format_banner_box(lines: list[str], *, title: str) -> list[str]:
+    """Frame `lines` in a box that fits the terminal width.
+
+    Lines wider than the terminal's content width wrap on word/clause
+    boundaries with a hanging indent; the box shrinks with the terminal.
+    """
+    columns = _terminal_columns()
+    content_width = max(
+        30, columns - 2 - _BANNER_PADDING * 2
+    )
+    wrapped: list[str] = []
+    for line in lines:
+        if len(line) <= content_width:
+            wrapped.append(line)
+            continue
+        match = _BANNER_PROFILE_PREFIX.match(line)
+        sub_indent = " " * len(match.group(1)) if match else "    "
+        wrapped.extend(
+            textwrap.wrap(
+                line,
+                width=content_width,
+                subsequent_indent=sub_indent,
+                break_long_words=False,
+                break_on_hyphens=False,
+            )
+        )
+    max_len = max((len(line) for line in wrapped), default=0)
+    inner = max_len + _BANNER_PADDING * 2
+    title_part = f"─ {title} "
+    fill = max(0, inner - len(title_part))
+    top = "╭" + title_part + "─" * fill + "╮"
+    bottom = "╰" + "─" * inner + "╯"
+    body = [
+        "│" + " " * _BANNER_PADDING + line.ljust(max_len) + " " * _BANNER_PADDING + "│"
+        for line in wrapped
+    ]
+    return [top, *body, bottom]
 
 
 def _bounded_call(fn, *args, timeout_s: float, name: str, **kwargs) -> tuple[bool, Any]:
@@ -538,6 +600,86 @@ class _Heartbeat:
             )
 
 
+def _resolve_model(
+    profile: Profile,
+    *,
+    engine: str,
+    name_cache: dict[tuple[str, str], Path | str],
+    warned: set[tuple[str, str]],
+) -> tuple[str, str, Path | str]:
+    """Resolve the effective engine, model name, and model reference.
+
+    Engine availability is checked before any model download, so a missing
+    optional engine never triggers a large download. `name_cache` dedupes
+    `ensure_model` calls across profiles.
+    """
+    effective_engine = engine
+    model_name = profile.model
+    if engine != "whispercpp":
+        ok, reason = engine_available(engine)
+        if not ok:
+            fallback, _ = resolve_for_language(
+                "whispercpp",
+                whisper_fallback_model(model_name),
+                profile.language,
+            )
+            warn_key = (engine, profile.model)
+            if warn_key not in warned:
+                print(
+                    f"[transcribe] engine {engine!r} unavailable ({reason}); "
+                    f"falling back to whispercpp with model {fallback!r}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                warned.add(warn_key)
+            effective_engine = "whispercpp"
+            model_name = fallback
+    model_name, upgrade_msg = resolve_for_language(
+        effective_engine, model_name, profile.language
+    )
+    cache_key = (effective_engine, model_name)
+    if cache_key not in name_cache:
+        if upgrade_msg:
+            print(f"[info] {upgrade_msg}", file=sys.stderr, flush=True)
+        name_cache[cache_key] = ensure_model(model_name, engine=effective_engine)
+    return effective_engine, model_name, name_cache[cache_key]
+
+
+def _construct_transcriber(
+    profile: Profile,
+    *,
+    effective_engine: str,
+    model_ref: Path | str,
+    use_gpu: bool | None,
+    gpu_device: int,
+    n_threads: int,
+    allow_fallback: bool = True,
+) -> Transcriber:
+    if effective_engine == "whispercpp":
+        # Direct construction so tests that monkeypatch
+        # `speakinput.app.WhisperCppTranscriber` still work.
+        return WhisperCppTranscriber(
+            model=model_ref,
+            language=profile.language,
+            beam_size=profile.beam_size,
+            initial_prompt=profile.initial_prompt,
+            use_gpu=use_gpu,
+            gpu_device=gpu_device,
+            n_threads=n_threads,
+        )
+    return create_transcriber(
+        engine=effective_engine,
+        model=model_ref,
+        language=profile.language,
+        beam_size=profile.beam_size,
+        initial_prompt=profile.initial_prompt,
+        use_gpu=use_gpu,
+        gpu_device=gpu_device,
+        n_threads=n_threads,
+        allow_fallback=allow_fallback,
+    )
+
+
 def _build_transcribers(
     profiles: list[Profile],
     transcriber_overrides: dict[str, Transcriber] | None = None,
@@ -546,81 +688,42 @@ def _build_transcribers(
     gpu_device: int = 0,
     n_threads: int = 0,
     engine: str = "whispercpp",
+    warned: set[tuple[str, str]] | None = None,
 ) -> dict[str, Transcriber]:
-    """Construct one Transcriber per profile, sharing instances by model path.
+    """Construct one Transcriber per profile, sharing instances per model.
 
-    Two profiles that resolve to the same model file share a single
-    `WhisperCppTranscriber` — pywhispercpp loads the model eagerly in
-    its constructor, so a shared instance means one copy in RAM
-    (~466 MB for `small`). The `transcribe()` call's `language` and
-    `initial_prompt` are per-call, not per-instance, so sharing is safe.
-
-    `ensure_model` is also deduped: when two profiles pick the same
-    model name we only print the "checking model..." / "model ready"
-    lines once.
-
-    `transcriber_overrides` lets tests inject mock transcribers keyed by
-    the profile's hotkey (e.g. `{"alt_r": mock1, "cmd_r": mock2}`).
-
-    `use_gpu` / `gpu_device` / `n_threads` are forwarded to the
-    `WhisperCppTranscriber` constructor — see
-    `speakinput.transcriber` for the auto-detect behavior.
-
-    `engine` selects the STT engine. See `create_transcriber` in
-    `speakinput.transcriber` for the engine registry and fallback
-    behavior.
+    Profiles with the same resolved model reference share one instance
+    (one model load). `language` and `initial_prompt` are per-call, so
+    sharing is safe; `beam_size` is only part of the cache key for
+    `whispercpp`, where it is fixed at construction time.
     """
     overrides = transcriber_overrides or {}
-    by_name: dict[str, Path] = {}
-    by_path: dict[str, Transcriber] = {}
+    name_cache: dict[tuple[str, str], Path | str] = {}
+    by_model: dict[tuple[str, int | None], Transcriber] = {}
     by_key: dict[str, Transcriber] = {}
+    if warned is None:
+        warned = set()
     for profile in profiles:
         if profile.key in overrides:
             by_key[profile.key] = overrides[profile.key]
             continue
-        # Auto-upgrade: an English-only model with a non-English language
-        # (or `auto`) gets swapped for the same-tier multilingual model
-        # before we try to download it. The user is told via the message.
-        model_name, upgrade_msg = resolve_for_language(profile.model, profile.language)
-        if upgrade_msg and model_name not in by_name:
-            print(f"[info] {upgrade_msg}", file=sys.stderr, flush=True)
-        # Reuse the resolved path if a previous profile already chose
-        # the same model name. Avoids redundant "checking model..." lines
-        # and a redundant on-disk lookup.
-        if model_name in by_name:
-            model_path = by_name[model_name]
-        else:
-            model_path = ensure_model(model_name)
-            by_name[model_name] = model_path
-        cached = by_path.get(str(model_path))
-        if cached is not None:
-            by_key[profile.key] = cached
-        else:
-            if engine == "whispercpp":
-                # Fast path: use the class directly so tests that
-                # monkeypatch WhisperCppTranscriber still work.
-                t = WhisperCppTranscriber(
-                    model=model_path,
-                    language=profile.language,
-                    beam_size=profile.beam_size,
-                    initial_prompt=profile.initial_prompt,
-                    use_gpu=use_gpu,
-                    gpu_device=gpu_device,
-                    n_threads=n_threads,
-                )
-            else:
-                t = create_transcriber(
-                    engine=engine,
-                    model=model_path,
-                    language=profile.language,
-                    beam_size=profile.beam_size,
-                    initial_prompt=profile.initial_prompt,
-                    use_gpu=use_gpu,
-                    gpu_device=gpu_device,
-                    n_threads=n_threads,
-                )
-            by_path[str(model_path)] = t
-            by_key[profile.key] = t
+        effective_engine, _model_name, model_ref = _resolve_model(
+            profile, engine=engine, name_cache=name_cache, warned=warned
+        )
+        beam = profile.beam_size if effective_engine == "whispercpp" else None
+        cache_key = (str(model_ref), beam)
+        cached = by_model.get(cache_key)
+        if cached is None:
+            cached = _construct_transcriber(
+                profile,
+                effective_engine=effective_engine,
+                model_ref=model_ref,
+                use_gpu=use_gpu,
+                gpu_device=gpu_device,
+                n_threads=n_threads,
+            )
+            by_model[cache_key] = cached
+        by_key[profile.key] = cached
     return by_key
 
 
@@ -657,6 +760,9 @@ class App:
         # resolve and download models first. Tests inject transcribers
         # via the `transcribers` kwarg and skip the bootstrap step.
         self.transcribers: dict[str, Transcriber] = transcribers or {}
+        # Run-scoped set of (engine, model) pairs that already printed the
+        # engine-unavailable fallback warning (so reloads don't repeat it).
+        self._warned_engines: set[tuple[str, str]] = set()
         self.injector = injector or select_injector_with_fallback(
             config.inject,
             enable_fallback=config.recovery.injector_fallback,
@@ -1132,7 +1238,13 @@ class App:
             log.exception("transcription failed after recovery attempts")
             return
         zh_conversion = profile.zh_conversion if profile else "traditional"
-        if text and zh_conversion != "off" and _contains_chinese(text):
+        zh_languages = (profile is None) or profile.language in ("zh", "auto")
+        if (
+            text
+            and zh_conversion != "off"
+            and zh_languages
+            and _contains_chinese(text)
+        ):
             original = text
             text = _convert_text(text, zh_conversion)
             if self.debug and text != original:
@@ -1337,6 +1449,7 @@ class App:
                     audio,
                     self.config.audio.sample_rate,
                     initial_prompt=prompt or None,
+                    language=profile.language,
                     timeout_s=timeout,
                     name="transcribe",
                 )
@@ -1385,22 +1498,56 @@ class App:
         once, and a hang there is a network issue the user can see.
         """
         try:
-            model_name, _ = resolve_for_language(profile.model, profile.language)
-            model_path = ensure_model(model_name)
-            timeout = self.config.recovery.transcribe_timeout_s
-            ok, new_t = _bounded_call(
-                create_transcriber,
+            effective_engine, model_name, model_ref = _resolve_model(
+                profile,
                 engine=self.config.transcribe.engine,
-                model=model_path,
-                language=profile.language,
-                beam_size=profile.beam_size,
-                initial_prompt=profile.initial_prompt,
-                use_gpu=self.config.transcribe.use_gpu,
-                gpu_device=self.config.transcribe.gpu_device,
-                n_threads=self.config.transcribe.n_threads,
-                timeout_s=timeout,
-                name="transcriber-reload",
+                name_cache={},
+                warned=self._warned_engines,
             )
+            timeout = self.config.recovery.transcribe_timeout_s
+            try:
+                ok, new_t = _bounded_call(
+                    _construct_transcriber,
+                    profile,
+                    effective_engine=effective_engine,
+                    model_ref=model_ref,
+                    use_gpu=self.config.transcribe.use_gpu,
+                    gpu_device=self.config.transcribe.gpu_device,
+                    n_threads=self.config.transcribe.n_threads,
+                    allow_fallback=False,
+                    timeout_s=timeout,
+                    name="transcriber-reload",
+                )
+            except TranscriberError as exc:
+                if effective_engine == "whispercpp":
+                    raise
+                fallback, _ = resolve_for_language(
+                    "whispercpp",
+                    whisper_fallback_model(model_name),
+                    profile.language,
+                )
+                print(
+                    f"[transcribe] engine {effective_engine!r} unavailable "
+                    f"({exc}); falling back to whispercpp with model "
+                    f"{fallback!r}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                # Fallback model ensure is unbounded (download may take
+                # minutes); only the constructor is bounded.
+                fallback_ref = ensure_model(fallback, engine="whispercpp")
+                ok, new_t = _bounded_call(
+                    _construct_transcriber,
+                    profile,
+                    effective_engine="whispercpp",
+                    model_ref=fallback_ref,
+                    use_gpu=self.config.transcribe.use_gpu,
+                    gpu_device=self.config.transcribe.gpu_device,
+                    n_threads=self.config.transcribe.n_threads,
+                    allow_fallback=False,
+                    timeout_s=timeout,
+                    name="transcriber-reload",
+                )
             if not ok:
                 log.warning(
                     "transcriber reload for %r exceeded %.0fs timeout",
@@ -1408,7 +1555,10 @@ class App:
                     timeout,
                 )
                 return None
-            self.transcribers[profile.key] = new_t  # type: ignore[assignment]
+            old = self.transcribers.get(profile.key)
+            for key, current in list(self.transcribers.items()):
+                if current is old:
+                    self.transcribers[key] = new_t  # type: ignore[assignment]
             print(
                 f"[info] transcriber for {profile.key!r} reloaded successfully",
                 file=sys.stderr,
@@ -1831,6 +1981,7 @@ class App:
                     gpu_device=self.config.transcribe.gpu_device,
                     n_threads=self.config.transcribe.n_threads,
                     engine=self.config.transcribe.engine,
+                    warned=self._warned_engines,
                 )
             except ModelNotFoundError as exc:
                 print(f"model error: {exc}", file=sys.stderr)
@@ -2030,16 +2181,34 @@ class App:
             source_str = str(self.config_source)
         else:
             source_str = "(defaults — no config.toml found)"
-        # Profile lines: one per profile, listing the STT settings; a
-        # closing summary line tells the user how many distinct model
-        # files we actually loaded (so they can see when their dedup
-        # worked).
+        effective_engine = cfg.transcribe.engine
+        for t in self.transcribers.values():
+            name = getattr(t, "ENGINE_NAME", None)
+            if isinstance(name, str):
+                effective_engine = name
+                break
         profile_lines = []
         for i, p in enumerate(self._profiles, start=1):
             prompt = "off" if not p.initial_prompt else "set"
+            t = self.transcribers.get(p.key)
+            t_engine = getattr(t, "ENGINE_NAME", None)
+            eff_model = p.model
+            if isinstance(t_engine, str) and t_engine != cfg.transcribe.engine:
+                eff_model = resolve_for_language(
+                    "whispercpp",
+                    whisper_fallback_model(p.model),
+                    p.language,
+                )[0]
+            if effective_engine == "sherpa_onnx":
+                mapped = sherpa_language(p.language) or "auto"
+            elif effective_engine == "apple":
+                mapped = apple_locale(p.language) or "system"
+            else:
+                mapped = whisper_language(p.language) or "auto"
             profile_lines.append(
-                f"profile {i} : key={p.key} model={p.model} "
-                f"language={p.language} prompt={prompt} zh_conversion={p.zh_conversion}"
+                f"{i}  key={p.key} · model={eff_model} · "
+                f"language={p.language}→{mapped} · prompt={prompt} · "
+                f"zh_conversion={p.zh_conversion}"
             )
         distinct = len({id(t) for t in self.transcribers.values()})
         total = len(self.transcribers)
@@ -2049,18 +2218,21 @@ class App:
             else ""
         )
         lines = [
-            f"config   : {source_str}",
-            *profile_lines,
-            f"models   : loaded {distinct} into memory{dedupe_str}",
-            f"sample   : {cfg.audio.sample_rate} Hz, device={device}",
-            f"silence  : rms<{threshold_str} -> skip; speech {speech_str}; "
+            f"config     : {source_str}",
+            f"engine     : {effective_engine} · "
+            f"{engine_gpu_summary(effective_engine, cfg.transcribe.use_gpu, cfg.transcribe.gpu_device)}",
+            f"models     : loaded {distinct} into memory{dedupe_str}",
+            f"audio      : {cfg.audio.sample_rate} Hz · device={device}",
+            f"gates      : rms<{threshold_str} → skip · speech {speech_str} · "
             f"auto-stop after {auto_stop_str}",
-            f"continuity: across-press hint within {prev_window_str} (within-press always on)",
-            f"inject   : {inject_mode}, trailing_space={cfg.inject.trailing_space}",
-            f"transcribe: {_gpu_summary(cfg.transcribe.use_gpu, cfg.transcribe.gpu_device)}",
+            f"continuity : across-press hint within {prev_window_str} "
+            f"(within-press always on)",
+            f"inject     : {inject_mode} · trailing_space={cfg.inject.trailing_space}",
+            "profiles   :",
+            *[f"  {line}" for line in profile_lines],
         ]
-        for line in lines:
-            print(f"[startup] {line}", file=sys.stderr, flush=True)
+        for line in _format_banner_box(lines, title="speakinput"):
+            print(line, file=sys.stderr, flush=True)
 
     def shutdown(self) -> None:
         # Stop the background helpers first so they don't try to use

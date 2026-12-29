@@ -154,28 +154,43 @@ recovery path. Setting a flag to `0` or `false` restores the old
 
 ## Pluggable STT Engines
 
-Three engines are available via `[transcribe].engine`:
+Four engines are available via `[transcribe].engine`:
 
-| Engine           | Package                    | OS support              | Model setup         |
+| Engine           | Package                    | OS support              | Models / setup      |
 |------------------|----------------------------|-------------------------|---------------------|
-| `whispercpp`     | `pywhispercpp`             | All (macOS, Linux, Win) | Downloads from HF on first use |
-| `faster_whisper` | `faster-whisper`           | Linux (NVIDIA), macOS   | Downloads from HF on first use |
-| `apple`          | `pyobjc-framework-Speech`  | macOS 13+ only          | No model download — uses OS built-in |
+| `whispercpp`     | `pywhispercpp>=1.5.2`      | All (macOS, Linux, Win) | Whisper incl. `large-v3-turbo` (+ `-q5_0`/`-q8_0`); downloads from HF on first use |
+| `faster_whisper` | `faster-whisper`           | Linux (NVIDIA), macOS   | Whisper incl. `large-v3-turbo`; downloads from HF on init |
+| `apple`          | `pyobjc-framework-Speech`  | macOS 13+ only          | No model download — model ignored, uses OS built-in |
+| `sherpa_onnx`    | `sherpa-onnx>=2.0.4` (extra `sherpa`) | Linux, macOS  | `qwen3-asr-0.6b` only; downloads + sha256-verifies archive on first use; CPU only |
+
+Models are validated against the selected engine (`models.CATALOG`).
+`profile.*.model` must belong to `[transcribe].engine`.
 
 ### Engine selection and fallback
 
 ```
-config.engine = "faster_whisper"
-  → create_transcriber("faster_whisper", ...)
-  → try FasterWhisperTranscriber(...)
-  → if ImportError or TranscriberError:
-      warn("faster_whisper unavailable; falling back to whispercpp")
-      → WhisperCppTranscriber(...)
+config.engine = "sherpa_onnx"
+  → engine_available("sherpa_onnx")           # before any model download
+  → if unavailable:
+      warn("sherpa_onnx unavailable; falling back to whispercpp with model 'small'")
+      → ensure_model("small", engine="whispercpp") → WhisperCppTranscriber(...)
+  → else:
+      ensure_model("qwen3-asr-0.6b", engine="sherpa_onnx")
+      → create_transcriber("sherpa_onnx", ...)
+      → on constructor TranscriberError: warn + ensure_model(fallback) → WhisperCppTranscriber(...)
 ```
 
-The app **never** fails to start because an optional engine isn't
-installed. It always falls back to `whispercpp` (the always-available
-default).
+The fallback model is the configured model when it is Whisper-valid
+(e.g. `faster_whisper` + `large-v3-turbo`), otherwise `small`. The app
+**never** fails to start because an optional engine isn't installed.
+`whispercpp` itself still fails hard. A missing sherpa package never
+triggers the Qwen download.
+
+Language is passed per transcription call and shared instances are safe:
+cache key is `(model_ref, beam_size)` for `whispercpp` only, `(model_ref,)`
+otherwise. Qwen ignores `initial_prompt`, `beam_size`, `translate`,
+`use_gpu`, `gpu_device`; audio longer than 15 s is split into consecutive
+slices and concatenated.
 
 ### OS-aware model setup
 
@@ -186,12 +201,23 @@ default).
   if the file is missing — subsequent runs reuse the cache.
 - **faster_whisper**: downloads from Hugging Face via CTranslate2's
   model loader. Cached in `~/.cache/huggingface/`. Same models as
-  `openai/whisper` (converted to CTranslate2 format).
+  `openai/whisper` (converted to CTranslate2 format). `ensure_model`
+  returns the model name and does not download locally.
 - **apple**: no model download. Uses `SFSpeechRecognizer` which is
   built into macOS. Requires dictation enabled in System Settings.
+  `ensure_model` is a no-op.
+- **sherpa_onnx**: downloads the pinned archive
+  `sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2` from the
+  sherpa-onnx GitHub release into
+  `<user_cache_dir>/speakinput/models/` (Linux `~/.cache/speakinput/models/`,
+  macOS `~/Library/Caches/speakinput/models/`). Checks disk space, streams
+  while hashing, verifies the pinned size + sha256 before extracting,
+  rejects unsafe tar members, and promotes the result with an atomic
+  rename. A checksum mismatch is a hard error. See
+  `docs/contracts/protocols.md` IF-0005.
 
-The `ensure_model()` function in `models.py` handles the download for
-whispercpp and faster_whisper. For apple, it's a no-op.
+The `ensure_model(name, engine=...)` function in `models.py` handles all
+engine cases above.
 
 ---
 
@@ -435,7 +461,7 @@ busy_lock_timeout_s = 120           # 0 = disable watchdog (stuck press
 
 ```toml
 [transcribe]
-engine = "whispercpp"   # whispercpp | faster_whisper | apple
+engine = "whispercpp"   # whispercpp | faster_whisper | apple | sherpa_onnx
 use_gpu = "auto"         # auto | true | false
 gpu_device = 0
 n_threads = 0            # 0 = auto

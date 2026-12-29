@@ -30,6 +30,67 @@
 # — note that the secondary profile's language must then be `en` or
 # `auto` to keep the model valid.
 
+# --- engine samples ---------------------------------------------------------
+# Pick one [transcribe].engine value and set each profile's `model` to a
+# name valid for that engine. The active sections further down default to
+# whispercpp + `small`. For one-off runs you can also override from the
+# command line without editing this file:
+#   ./start.sh --engine sherpa_onnx          # remaps models to engine default
+#   ./start.sh -m qwen3-asr-0.6b             # switches engine automatically
+#
+# 1) whispercpp — default, no extra install
+#      [transcribe]
+#      engine = "whispercpp"
+#      [profile.primary]
+#      key = "alt_r"
+#      model = "small"        # tiny | base | small | medium | large-v3
+#                             # | large-v3-turbo | large-v3-turbo-q5_0 | large-v3-turbo-q8_0
+#                             # (+ .en English-only variants of tiny/base/small)
+#      language = "auto"      # auto | en | zh | ja
+#      [profile.secondary]
+#      key = "cmd_r"
+#      model = "small"
+#      language = "zh"
+#
+# 2) faster_whisper — CTranslate2, requires `pip install faster-whisper`
+#      [transcribe]
+#      engine = "faster_whisper"
+#      [profile.primary]
+#      key = "alt_r"
+#      model = "large-v3-turbo"   # tiny | base | small | medium | large-v3 | large-v3-turbo (+ .en)
+#      language = "auto"
+#      [profile.secondary]
+#      key = "cmd_r"
+#      model = "large-v3-turbo"
+#      language = "zh"
+#
+# 3) apple — macOS 13+, built-in SFSpeechRecognizer, no model download
+#      [transcribe]
+#      engine = "apple"
+#      [profile.primary]
+#      key = "alt_r"
+#      model = "small"        # any name; ignored by this engine
+#      language = "en"
+#      [profile.secondary]
+#      key = "cmd_r"
+#      model = "small"
+#      language = "zh"
+#
+# 4) sherpa_onnx — Qwen3-ASR-0.6B, requires `pip install -e ".[sherpa]"`
+#      [transcribe]
+#      engine = "sherpa_onnx"
+#      [profile.primary]
+#      key = "alt_r"
+#      model = "qwen3-asr-0.6b"
+#      language = "en"
+#      [profile.secondary]
+#      key = "cmd_r"
+#      model = "qwen3-asr-0.6b"
+#      language = "zh"
+#    Notes: one model covers EN + ZH; first start downloads ~838 MiB into
+#    ~/.cache/speakinput/models/; initial_prompt, beam_size, translate and
+#    use_gpu are ignored (CPU only).
+
 # --- profile 1 (required) --------------------------------------------------
 # The primary profile. Hold this key to record; release to inject.
 # The default key is platform-aware: alt_r on macOS, ctrl_r on Linux/Windows.
@@ -38,9 +99,13 @@
 key = "alt_r"               # alt_r | ctrl_r | cmd_r | shift_r | caps_lock | f12
                             # Default is platform-aware: alt_r on macOS,
                             # ctrl_r on Linux/Windows. Override here.
-model = "small"             # tiny.en | base.en | small.en
-                            # tiny | base | small | medium  (multilingual)
-language = "auto"           # auto | en | zh
+model = "small"             # whispercpp: tiny.en | base.en | small.en | tiny | base
+                            #   | small | medium | large-v3 | large-v3-turbo
+                            #   | large-v3-turbo-q5_0 | large-v3-turbo-q8_0
+                            # faster_whisper: same except the -q5_0/-q8_0 suffixes
+                            # sherpa_onnx: qwen3-asr-0.6b
+                            # apple: model is ignored
+language = "auto"           # auto | en | zh | ja (applied per transcription call)
                             # 'auto' lets whisper detect; pin 'en' to skip
                             # the language-ID pass (faster).
 beam_size = 1               # 1 = greedy (fastest); 2..10 = beam search
@@ -66,8 +131,8 @@ beam_size = 1               # 1 = greedy (fastest); 2..10 = beam search
 
 # [profile.secondary]
 # key = "cmd_r"
-# model = "small"
-# language = "zh"           # explicit language — skips the auto-detect pass
+# model = "small"           # must belong to the selected engine (see above)
+# language = "zh"           # explicit language — skips the auto-detect pass (en/zh/ja)
 # beam_size = 1
 # # zh_conversion = "traditional"  # same as primary (default)
 # # initial_prompt = "C, C++, Rust, RTOS, FreeRTOS, GPIO, UART, SPI, I2C, DMA, ISR, scheduler, mutex, GDB, OpenOCD, JTAG, ..."
@@ -147,10 +212,17 @@ trailing_space = true       # append a single space after each transcript
                             #   "whispercpp" — whisper.cpp via pywhispercpp (default)
                             #   "faster_whisper" — faster-whisper (CTranslate2)
                             #   "apple" — Apple SFSpeechRecognizer (macOS only)
+                            #   "sherpa_onnx" — Qwen3-ASR-0.6B via sherpa-onnx
+                            #       (install: pip install -e ".[sherpa]"; one
+                            #       model `qwen3-asr-0.6b` for English + Chinese;
+                            #       first-use download ~838 MiB into
+                            #       ~/.cache/speakinput/models/; initial_prompt,
+                            #       beam_size, translate ignored; CPU only)
                             # The engine is selected at startup; if the required
-                            # package isn't installed, the app falls back to
-                            # whispercpp with a warning. See DESIGN.md for the
-                            # engine matrix and OS support.
+                            # package isn't installed, the app warns and falls back
+                            # to whispercpp (same model if Whisper-valid, else
+                            # `small`). A missing sherpa package never downloads the
+                            # Qwen model. See DESIGN.md for the engine matrix.
 # use_gpu = "auto"          # Enable GPU acceleration. One of:
                             #   "auto"  — use GPU if the wheel has one (default)
                             #   true    — force on (warns if wheel is CPU-only)

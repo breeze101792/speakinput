@@ -53,8 +53,35 @@ GPU selection (forwarded to speakinput):
     to build it; the startup banner shows the active backend.
 
 Other common forwarded options:
-    -m, --model NAME              Override primary profile's model
+    --engine NAME                 Override STT engine for this run
+                                  (whispercpp | faster_whisper | apple |
+                                  sherpa_onnx); incompatible profile models
+                                  are remapped to the engine default
+    -m, --model NAME              Override primary profile's model; a model
+                                  belonging to another engine (e.g.
+                                  qwen3-asr-0.6b) switches engine too
     -g, --language CODE           Override primary profile's language
+    --save-config                 Save effective settings (including --engine,
+                                  -m, -g and other overrides) to config.toml
+                                  and exit
+
+Supported engines and models (also: ./start.sh -L):
+    whispercpp      tiny.en base.en small.en tiny base small medium
+                    large-v3 large-v3-turbo large-v3-turbo-q5_0
+                    large-v3-turbo-q8_0
+    faster_whisper  same Whisper names except -q5_0 / -q8_0
+                    (needs: pip install faster-whisper)
+    apple           model ignored; macOS 13+ SFSpeechRecognizer
+    sherpa_onnx     qwen3-asr-0.6b (needs: pip install -e ".[sherpa]")
+
+Supported language codes (-g / profile.*.language):
+    code  whisper  sherpa_onnx  apple   notes
+    auto  detect   detect       system  fallback: en
+    en    en       English      en-US
+    zh    zh       Chinese      zh-CN
+    ja    ja       Japanese     ja-JP
+    auto = detect per utterance; zh/ja need a multilingual Whisper model
+    (not *.en) or sherpa_onnx Qwen3-ASR.
     -c, --config PATH             Path to config.toml
     -C, --edit-config             Open config.toml in an editor and exit
     -l, --list-devices            List audio input devices and exit

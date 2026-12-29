@@ -727,7 +727,7 @@ def test_run_bootstraps_model_when_no_transcribers_injected(monkeypatch):
     from speakinput.app import App
     from speakinput.config import Profile
 
-    fake_ensure = MagicMock(side_effect=lambda name: f"/resolved/{name}.bin")
+    fake_ensure = MagicMock(side_effect=lambda name, **kw: f"/resolved/{name}.bin")
     fake_model_cls = MagicMock()
     monkeypatch.setattr("speakinput.app.ensure_model", fake_ensure)
     monkeypatch.setattr("speakinput.app.WhisperCppTranscriber", fake_model_cls)
@@ -746,6 +746,7 @@ def test_run_bootstraps_model_when_no_transcribers_injected(monkeypatch):
     # WhisperCppTranscriber constructed (deduped by name+path).
     assert fake_ensure.call_count == 1
     assert fake_ensure.call_args.args == ("small",)
+    assert fake_ensure.call_args.kwargs == {"engine": "whispercpp"}
     assert fake_model_cls.call_count == 1
     # Two listeners started.
     assert set(app.listeners.keys()) == {"alt_r", "cmd_r"}
@@ -757,7 +758,7 @@ def test_run_bootstraps_two_distinct_models(monkeypatch):
     from speakinput.app import App
     from speakinput.config import Profile
 
-    fake_ensure = MagicMock(side_effect=lambda name: f"/resolved/{name}.bin")
+    fake_ensure = MagicMock(side_effect=lambda name, **kw: f"/resolved/{name}.bin")
     fake_model_cls = MagicMock()
     monkeypatch.setattr("speakinput.app.ensure_model", fake_ensure)
     monkeypatch.setattr("speakinput.app.WhisperCppTranscriber", fake_model_cls)
@@ -843,7 +844,7 @@ def test_run_upgrades_english_only_model_for_zh(monkeypatch, capsys):
     app._shutdown.set()
     app.run()
 
-    fake_ensure.assert_called_once_with("base")
+    fake_ensure.assert_called_once_with("base", engine="whispercpp")
     captured = capsys.readouterr()
     assert "upgrading" in captured.err
     assert "base.en" in captured.err
@@ -864,7 +865,7 @@ def test_run_upgrades_english_only_model_for_auto(monkeypatch, capsys):
     app._shutdown.set()
     app.run()
 
-    fake_ensure.assert_called_once_with("small")
+    fake_ensure.assert_called_once_with("small", engine="whispercpp")
     captured = capsys.readouterr()
     assert "upgrading" in captured.err
 
@@ -883,7 +884,7 @@ def test_run_does_not_upgrade_when_english_only_model_with_en(monkeypatch, capsy
     app._shutdown.set()
     app.run()
 
-    fake_ensure.assert_called_once_with("base.en")
+    fake_ensure.assert_called_once_with("base.en", engine="whispercpp")
     captured = capsys.readouterr()
     assert "upgrading" not in captured.err
 
@@ -902,7 +903,7 @@ def test_run_does_not_upgrade_multilingual_model(monkeypatch, capsys):
     app._shutdown.set()
     app.run()
 
-    fake_ensure.assert_called_once_with("small")
+    fake_ensure.assert_called_once_with("small", engine="whispercpp")
     captured = capsys.readouterr()
     assert "upgrading" not in captured.err
 
@@ -1219,15 +1220,19 @@ def test_run_prints_startup_banner(monkeypatch, capsys):
     app.run()
 
     captured = capsys.readouterr()
-    assert "[startup] config   : (defaults — no config.toml found)" in captured.err
-    assert "[startup] profile 1 : key=alt_r model=small language=auto prompt=set zh_conversion=traditional" in captured.err
-    assert "[startup] profile 2 : key=cmd_r model=small language=zh prompt=set zh_conversion=traditional" in captured.err
+    flat = " ".join(
+        captured.err.replace("│", " ").replace("─", " ").split()
+    )
+    assert captured.err.startswith("╭─ speakinput")
+    assert "config : (defaults — no config.toml found)" in flat
+    assert "1 key=alt_r · model=small · language=auto→auto · prompt=set · zh_conversion=traditional" in flat
+    assert "2 key=cmd_r · model=small · language=zh→zh · prompt=set · zh_conversion=traditional" in flat
     # Both profiles share the same model file -> dedupe message shown.
-    assert "[startup] models   : loaded 1 into memory (shared: 1 transcriber, 2 profiles)" in captured.err
-    assert "[startup] sample   :" in captured.err
-    assert "[startup] silence  :" in captured.err
-    assert "speech 80ms @2x noise" in captured.err
-    assert "[startup] inject   :" in captured.err
+    assert "models : loaded 1 into memory (shared: 1 transcriber, 2 profiles)" in flat
+    assert "audio :" in flat
+    assert "gates :" in flat
+    assert "speech 80ms @2x noise" in flat
+    assert "inject :" in flat
 
 
 def test_run_banner_marks_speech_gate_off_when_threshold_zero(monkeypatch, capsys):
@@ -1269,7 +1274,7 @@ def test_run_banner_shows_config_source_when_file_loaded(monkeypatch, capsys, tm
     app.run()
 
     captured = capsys.readouterr()
-    assert f"[startup] config   : {config_path}" in captured.err
+    assert f"config     : {config_path}" in captured.err
     assert "(defaults" not in captured.err
 
 
@@ -1289,8 +1294,8 @@ def test_run_banner_single_profile_no_dedupe_message(monkeypatch, capsys):
     app.run()
 
     captured = capsys.readouterr()
-    assert "[startup] profile 1" in captured.err
-    assert "profile 2" not in captured.err
+    assert f"1  key={config.primary.key}" in captured.err
+    assert "2  key=" not in captured.err
     assert "shared" not in captured.err
 
 
@@ -1568,7 +1573,8 @@ def test_run_banner_shows_auto_stop_seconds(monkeypatch, capsys):
     app.run()
 
     captured = capsys.readouterr()
-    assert "auto-stop after 1.2s" in captured.err
+    flat = " ".join(captured.err.replace("│", " ").replace("─", " ").split())
+    assert "auto-stop after 1.2s" in flat
 
 
 def test_run_banner_shows_auto_stop_off(monkeypatch, capsys):
@@ -1587,7 +1593,8 @@ def test_run_banner_shows_auto_stop_off(monkeypatch, capsys):
     app.run()
 
     captured = capsys.readouterr()
-    assert "auto-stop after off" in captured.err
+    flat = " ".join(captured.err.replace("│", " ").replace("─", " ").split())
+    assert "auto-stop after off" in flat
 
 
 def test_run_banner_shows_continuity_window(monkeypatch, capsys):
@@ -2891,3 +2898,33 @@ def test_shutdown_closes_recorder_stream():
     app, recorder, _, _, _ = _build_app()
     app.shutdown()
     recorder.close.assert_called()
+
+
+def test_banner_box_adapts_to_terminal_width(monkeypatch, capsys):
+    from speakinput.app import App
+    from speakinput.config import Profile
+
+    cfg = Config(primary=Profile(key="alt_r", model="qwen3-asr-0.6b", language="en"))
+
+    def emit(cols):
+        monkeypatch.setenv("COLUMNS", str(cols))
+        app = App(
+            config=cfg,
+            recorder=MagicMock(),
+            transcribers={"alt_r": MagicMock()},
+            injector=MagicMock(),
+            feedback=MagicMock(),
+        )
+        app._print_banner()
+        return capsys.readouterr().err.splitlines()
+
+    narrow = emit(50)
+    wide = emit(120)
+    for line in narrow:
+        assert len(line) <= 50, line
+    assert narrow[0].startswith("╭─ speakinput")
+    assert max(len(line) for line in wide) > 100
+    assert "╭─ speakinput" in wide[0]
+    # Content wraps in the narrow box and stays on one line in the wide one.
+    assert any("qwen3-asr-0.6b" in line for line in narrow)
+    assert any("language=en→en" in line for line in wide)

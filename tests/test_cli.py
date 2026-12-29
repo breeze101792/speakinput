@@ -424,7 +424,7 @@ def test_main_constructs_app_with_cli_overrides(monkeypatch):
 
     rc, _out, _err = _run_cli(
         monkeypatch,
-        "-m", "base.en",
+        "-m", "large-v3-turbo",
         "-g", "zh",
         "-T",
         "--no-pause-media",
@@ -434,7 +434,7 @@ def test_main_constructs_app_with_cli_overrides(monkeypatch):
     )
     assert rc == 0
     cfg = app_cls.call_args.args[0]
-    assert cfg.primary.model == "base.en"
+    assert cfg.primary.model == "large-v3-turbo"
     assert cfg.primary.language == "zh"
     assert cfg.primary.initial_prompt == "kubectl"
     assert cfg.inject.trailing_space is False
@@ -477,8 +477,9 @@ def test_main_passes_config_source_through(monkeypatch):
 def test_main_diagnose_short_circuits_before_app(monkeypatch):
     """--diagnose records + prints RMS and exits before constructing App."""
     from speakinput import cli
+    from speakinput.config import Config
 
-    monkeypatch.setattr(cli, "load_config", lambda path: (None, None))
+    monkeypatch.setattr(cli, "load_config", lambda path: (Config(), None))
     monkeypatch.setattr(cli, "_diagnose", lambda config: 7)
     rc, _out, _err = _run_cli(monkeypatch, "-D")
     assert rc == 7
@@ -628,13 +629,15 @@ def test_gpu_flags_map_to_use_gpu(monkeypatch):
 
 
 def test_parser_accepts_invalid_model_choice():
-    """-m accepts every name in the curated list (and rejects others)."""
+    """-m accepts every name in the catalog union (and rejects others)."""
     from speakinput.cli import _build_parser
-    from speakinput.config import VALID_MODELS
+    from speakinput.models import all_model_names
 
     p = _build_parser()
-    for name in VALID_MODELS:
+    for name in all_model_names():
         assert p.parse_args(["-m", name]).model == name
+    with pytest.raises(SystemExit):
+        p.parse_args(["-m", "not-a-model"])
 
 
 # --- example-config seeding ------------------------------------------------

@@ -20,6 +20,8 @@ cd speakinput
 python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -e .
+# optional: Qwen3-ASR (sherpa-onnx) engine
+pip install -e ".[sherpa]"
 ```
 
 On first run `./start.sh` copies `config.example.toml` to `~/Library/Application Support/speakinput/config.toml` so you have a discoverable starting point. The program also runs fine with no config file at all — every value in `config.example.toml` is the same as the hard-coded default. Edit the copied file to customize, or leave it alone and use CLI flags (`-m`, `-g`, `-P`, `-S`, etc.) to override per-run. The config file is git-ignored; only `config.example.toml` is committed.
@@ -30,11 +32,41 @@ Speak Input then checks whether the configured model file is present. If not, it
 
 ## Model management
 
-Model files are downloaded into pywhispercpp's cache directory (`~/Library/Application Support/pywhispercpp/models/` on macOS, `~/.cache/pywhispercpp/models/` on Linux). By default Speak Input uses the `small` model (~466 MB, multilingual) so it works for English *and* Chinese out of the box. With two profiles, that single `small` file is loaded once and shared between the two `WhisperCppTranscriber` instances — so a typical two-language setup costs ~466 MB resident, not 932 MB. To see the curated model list, run `speakinput -L`.
+Speak Input supports four STT engines via `[transcribe].engine` in `config.toml`:
+
+| Engine | Package | Models | Notes |
+| --- | --- | --- | --- |
+| `whispercpp` (default) | `pywhispercpp>=1.5.2` | Whisper `tiny`…`large-v3`, `large-v3-turbo` (+ `-q5_0`, `-q8_0`) | downloads into pywhispercpp's cache (`~/.cache/pywhispercpp/models/`, macOS `~/Library/Application Support/pywhispercpp/models/`) |
+| `faster_whisper` | `faster-whisper` | Whisper names incl. `large-v3-turbo` | CTranslate2, downloads from Hugging Face on init |
+| `apple` | `pyobjc-framework-Speech` | none (model ignored) | macOS 13+ system recognizer |
+| `sherpa_onnx` | `sherpa-onnx>=2.0.4` | `qwen3-asr-0.6b` | Qwen3-ASR-0.6B int8 for EN + ZH; CPU only; first-use download ~838 MiB from GitHub into `~/.cache/speakinput/models/` (macOS `~/Library/Caches/speakinput/models/`) |
+
+By default Speak Input uses the `small` Whisper model (~466 MB, multilingual) so it works for English *and* Chinese out of the box. With two profiles, that single model is loaded once and shared — a typical two-language setup costs ~466 MB resident, not 932 MB. The same sharing applies to `qwen3-asr-0.6b`: one model instance serves both profiles, and the language is applied per press.
+
+Qwen3-ASR (`sherpa_onnx`) ignores `initial_prompt`, `beam_size`, `translate`, and `use_gpu` (the PyPI wheel is CPU-only; `use_gpu = true` prints one warning and uses CPU). Audio is split into consecutive 15 s slices so a long press is not truncated by the model's token budget. If the model is already a Whisper name (or `small` for Qwen), an unavailable optional engine falls back to `whispercpp` with a warning. A missing `sherpa-onnx` package never triggers a Qwen download.
 
 ```bash
-speakinput -L                     # show the curated list
-speakinput -m base.en             # pick a different model; downloaded on first use
+speakinput -L                     # show the curated list grouped by engine
+speakinput -m large-v3-turbo      # pick a different model; downloaded on first use
+./start.sh -m qwen3-asr-0.6b      # run Qwen3-ASR for this run (switches engine)
+./start.sh --engine sherpa_onnx   # same, remaps profile models to qwen3-asr-0.6b
+./start.sh --engine sherpa_onnx -m qwen3-asr-0.6b --save-config  # persist it
+```
+
+Example Qwen3-ASR config:
+
+```toml
+[transcribe]
+engine = "sherpa_onnx"
+
+[profile.primary]
+model = "qwen3-asr-0.6b"
+language = "en"
+
+[profile.secondary]
+key = "cmd_r"
+model = "qwen3-asr-0.6b"
+language = "zh"
 ```
 
 If the download fails (no internet, firewall, disk full), Speak Input exits with code 2 and a clear error message — the listener never starts. Fix the underlying problem and re-run.
@@ -266,6 +298,7 @@ language = "zh"
 | `auto`  | Detect the spoken language per utterance (primary default)  | multilingual models (`tiny`/`base`/`small`/`medium`) |
 | `en`    | Force English (faster, more accurate than auto for English) | any model                           |
 | `zh`    | Force Chinese (Mandarin, secondary default)                 | multilingual models only           |
+| `ja`    | Force Japanese                                              | multilingual models only           |
 
 The trade-off with `auto`: it runs the language identifier on the first 30s of every recording, which adds a small latency hit and is slightly less accurate than explicitly stating the language. With a two-profile setup, you almost never need `auto` — the secondary profile pins `zh` and the primary pins `en` (or `auto` if you want to mix English with occasional other languages). Explicit `language` per profile is the whole point of having two keys.
 
@@ -464,10 +497,12 @@ speakinput -d                     # debug mode: log every key event and transcri
 | ----- | --------------------- | ----------------------------------------------- |
 | `-c`  | `--config PATH`       | Path to config.toml                             |
 | `-C`  | `--edit-config`       | Open the config file in `$VISUAL`/`$EDITOR`/`vi` and exit (seeds from `config.example.toml` if missing) |
-| `-m`  | `--model NAME`        | Override the **primary** profile's whisper model (`tiny`/`base`/`small`/`medium`/`large-v3`/`.en` variants) |
-| `-g`  | `--language CODE`     | Override the **primary** profile's language (`auto` / `en` / `zh`) |
+| `--save-config` | `--save-config` | Save the effective settings (including `--engine` / `-m` / `-g` and other overrides) to the config file and exit |
+| `--engine NAME` | `--engine NAME` | Override the STT engine for this run (`whispercpp` / `faster_whisper` / `apple` / `sherpa_onnx`); profile models invalid for the new engine are remapped to its default |
+| `-m`  | `--model NAME`        | Override the **primary** profile's model (see `-L`). A model belonging to another engine (e.g. `qwen3-asr-0.6b`) switches to that engine automatically and remaps the other profile |
+| `-g`  | `--language CODE`     | Override the **primary** profile's language (`auto` / `en` / `zh` / `ja`) |
 | `-l`  | `--list-devices`      | List available input devices and exit           |
-| `-L`  | `--list-models`       | List curated whisper models and exit            |
+| `-L`  | `--list-models`       | List curated models grouped by engine and exit  |
 | `-D`  | `--diagnose`          | Record 2s, print audio stats, and flag a silent/dead mic |
 | `-n`  | `--no-inject`         | Print transcript to stderr instead of typing it |
 | `-d`  | `--debug`             | Log every key event and transcript to stderr    |
@@ -501,8 +536,8 @@ To change the model and language, edit the per-profile sections:
 
 ```toml
 [profile.primary]
-model = "small"        # tiny.en | base.en | small.en | tiny | base | small | medium | large-v3
-language = "auto"      # auto | en | zh
+model = "small"        # see table below; must belong to [transcribe].engine
+language = "auto"      # auto | en | zh | ja
 
 [profile.secondary]
 model = "small"
@@ -519,8 +554,12 @@ language = "zh"
 | small    | 466 MB| ~2x slower | multilingual (default)   |
 | medium   | 1.5 GB| ~5x slower | multilingual             |
 | large-v3 | 3.1 GB| slower     | multilingual (best accuracy) |
+| large-v3-turbo | ~547–834 MB (q5_0/q8_0) | slower than small | multilingual |
+| large-v3-turbo-q5_0 | ~574 MB | CPU-friendly | multilingual (`whispercpp` only) |
+| large-v3-turbo-q8_0 | ~874 MB | CPU-friendly, larger | multilingual (`whispercpp` only) |
+| qwen3-asr-0.6b | ~1.0 GB unpacked | CPU (sherpa-onnx) | multilingual (en, zh, ja, 30 langs) — `sherpa_onnx` only |
 
-The first time you select a model, pywhispercpp downloads it to `~/.cache/pywhispercpp/`.
+The first time you select a Whisper model, pywhispercpp downloads it to `~/.cache/pywhispercpp/`. `qwen3-asr-0.6b` is downloaded from the sherpa-onnx GitHub release (sha256-verified) into `~/.cache/speakinput/models/`; `faster_whisper` fetches from Hugging Face on init.
 
 ## Configuration reference
 
@@ -532,7 +571,7 @@ key = "alt_r"           # alt_r | ctrl_r | cmd_r | shift_r | caps_lock | f12
                         # Default is platform-aware: alt_r on macOS,
                         # ctrl_r on Linux/Windows.
 model = "small"         # whisper.cpp model; see model table below
-language = "auto"       # auto | en | zh
+language = "auto"       # auto | en | zh | ja
 beam_size = 1           # 1 = greedy (fastest); up to 10 for higher accuracy
 # initial_prompt = ""   # default is an embedded-software-engineer bias;
                         # set to "" to disable. See "Initial prompt" below.

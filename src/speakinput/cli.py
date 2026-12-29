@@ -13,22 +13,89 @@ from pathlib import Path
 from speakinput.app import App
 from speakinput.audio import list_input_devices
 from speakinput.config import (
+    VALID_ENGINES,
+    VALID_LANGUAGES,
     Config,
+    Profile,
     default_config_path,
     load_config,
+    save_config,
 )
+from speakinput.languages import LANGUAGES
 from speakinput.models import (
+    CATALOG,
+    ENGINES,
     ModelDownloadError,
     ModelNotFoundError,
+    all_model_names,
+    default_model_for,
+    engine_for_model,
+    models_for,
 )
 from speakinput.singleinstance import acquire as acquire_instance_lock
 from speakinput.silence import analyse_speech, trim_trailing_silence
+
+
+def _model_sections() -> list[list[str]]:
+    """Per-engine model listing lines, shared by `-L` and `--help`."""
+    sections: list[list[str]] = []
+    for engine in ENGINES:
+        if engine == "sherpa_onnx":
+            lines = ['sherpa_onnx (install with: pip install -e ".[sherpa]"):']
+        else:
+            lines = [f"{engine}:"]
+        if engine == "apple":
+            lines.append("  (model ignored; uses macOS SFSpeechRecognizer)")
+            sections.append(lines)
+            continue
+        for name, spec in CATALOG[engine].items():
+            if engine == "sherpa_onnx":
+                size_mib = round(spec.size / (1024 * 1024))
+                note = f"# multilingual (en, zh, ja), {size_mib} MiB download, CPU only"
+            elif spec.english_only:
+                note = "# English-only"
+            elif "turbo-" in name:
+                note = "# multilingual, quantised"
+            else:
+                note = "# multilingual"
+            lines.append(f"  {name:<20} {note}")
+        sections.append(lines)
+    return sections
+
+
+def _model_listing_text(header: str) -> str:
+    body = "\n\n".join("\n".join(section) for section in _model_sections())
+    return f"{header}\n\n{body}"
+
+
+def _language_listing_text() -> str:
+    lines = ["supported language codes (-g / profile.*.language):"]
+    for code, spec in LANGUAGES.items():
+        whisper = spec.whisper or "detect"
+        sherpa = spec.sherpa or "detect"
+        apple = spec.apple or "system"
+        note = f"  # fallback: {spec.fallback}" if spec.fallback else ""
+        lines.append(
+            f"  {code:<5} whisper={whisper:<7} sherpa_onnx={sherpa:<9} "
+            f"apple={apple:<7}{note}".rstrip()
+        )
+    lines.append(
+        "  auto = detect per utterance; explicit codes skip detection. "
+        "zh/ja need a multilingual Whisper model or sherpa_onnx Qwen3-ASR."
+    )
+    return "\n".join(lines)
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="speakinput",
         description="Push-to-talk voice transcription typed into the focused field.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            _model_listing_text("supported engines and models:")
+            + "\n\n"
+            + _language_listing_text()
+        ),
     )
     parser.add_argument(
         "-c",
@@ -48,20 +115,30 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--save-config",
+        action="store_true",
+        help="Save the effective settings (including --engine/--model/--language "
+        "and other overrides) to the config file and exit. Uses --config if "
+        "given, otherwise the default user config path.",
+    )
+    parser.add_argument(
         "-m",
         "--model",
-        choices=(
-            "tiny.en",
-            "base.en",
-            "small.en",
-            "tiny",
-            "base",
-            "small",
-            "medium",
-            "large-v3",
-        ),
+        choices=all_model_names(),
         default=None,
-        help="Override the primary profile's whisper model (default: small)",
+        metavar="NAME",
+        help="Override the primary profile's model; see -L for the models "
+        "each engine accepts. A model valid for another engine switches to "
+        "that engine automatically (default: small)",
+    )
+    parser.add_argument(
+        "--engine",
+        choices=VALID_ENGINES,
+        default=None,
+        metavar="NAME",
+        help="Override the STT engine for this run (whispercpp | faster_whisper | "
+        "apple | sherpa_onnx); profiles whose model is invalid for the new "
+        "engine are remapped to that engine's default model",
     )
     parser.add_argument(
         "-l",
@@ -73,14 +150,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "-L",
         "--list-models",
         action="store_true",
-        help="List available whisper models and exit",
+        help="List available models by engine and exit",
     )
     parser.add_argument(
         "-g",
         "--language",
-        choices=("auto", "en", "zh"),
+        choices=VALID_LANGUAGES,
         default=None,
-        help="Override the primary profile's language (auto | en | zh). "
+        help="Override the primary profile's language (auto | en | zh | ja). "
         "'auto' detects per utterance; explicit values skip the language "
         "ID pass. Secondary profile's language is configured in config.toml.",
     )
@@ -213,18 +290,31 @@ def _list_devices() -> int:
 
 
 def _list_models() -> int:
-    """List models curated for v1. Full pywhispercpp list is also accepted via
-    a path to a .bin file, but the curated set is what we recommend."""
-    from speakinput.config import VALID_MODELS
-
-    print("curated models (default whitelist):")
-    for name in VALID_MODELS:
-        suffix = "  # English-only" if name.endswith(".en") else "  # multilingual"
-        print(f"  {name}{suffix}")
-    print()
-    print("English-only models are faster. Multilingual models support")
-    print("Chinese and other languages via profile.*.language in config.toml.")
+    """List curated models grouped by engine (no config/package/download)."""
+    print(_model_listing_text("curated models by engine:"))
     return 0
+
+
+def _apply_engine_override(config: Config, engine: str) -> Config:
+    """Return `config` with `engine` and any incompatible profile models remapped."""
+    from dataclasses import replace
+
+    def _remap(profile: Profile | None) -> Profile | None:
+        if profile is None or engine == "apple":
+            return profile
+        if profile.model in models_for(engine):
+            return profile
+        fallback = default_model_for(engine)
+        if fallback is None:
+            return profile
+        return replace(profile, model=fallback)
+
+    return replace(
+        config,
+        transcribe=replace(config.transcribe, engine=engine),
+        primary=_remap(config.primary),
+        secondary=_remap(config.secondary),
+    )
 
 
 def _example_config_path() -> Path | None:
@@ -323,7 +413,11 @@ def _diagnose(config: Config) -> int:
     # `_build_transcribers` helper applies the same auto-upgrade path).
     try:
         transcribers = _build_transcribers(
-            [config.primary] + ([config.secondary] if config.secondary else [])
+            [config.primary] + ([config.secondary] if config.secondary else []),
+            engine=config.transcribe.engine,
+            use_gpu=config.transcribe.use_gpu,
+            gpu_device=config.transcribe.gpu_device,
+            n_threads=config.transcribe.n_threads,
         )
     except ModelNotFoundError as exc:
         print(f"model error: {exc}", file=sys.stderr)
@@ -335,7 +429,11 @@ def _diagnose(config: Config) -> int:
     print("loading model into memory...", file=sys.stderr)
     transcriber = transcribers[config.primary.key]
     # Force a warmup pass so the user can see if the model actually works.
-    transcriber.transcribe(np.zeros(1600, dtype=np.float32), 16000)
+    transcriber.transcribe(
+        np.zeros(1600, dtype=np.float32),
+        16000,
+        language=config.primary.language,
+    )
     print("model loaded", file=sys.stderr)
 
     print("recording 2s of audio...", file=sys.stderr)
@@ -416,8 +514,10 @@ def main(argv: list[str] | None = None) -> int:
     # Acquire the single-instance lock before any heavy work. If another
     # speakinput is already running, this exits 3 immediately. The fd is
     # intentionally held for the rest of the process lifetime so the OS
-    # releases the lock when we exit (or crash).
-    acquire_instance_lock()
+    # releases the lock when we exit (or crash). `--save-config` is a
+    # one-shot file action like -C and must work while the app is running.
+    if not args.save_config:
+        acquire_instance_lock()
 
     try:
         config, config_source = load_config(args.config)
@@ -425,7 +525,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"config error: {exc}", file=sys.stderr)
         return 1
 
+    if args.engine is not None:
+        config = _apply_engine_override(config, args.engine)
     if args.model:
+        cur_engine = config.transcribe.engine
+        if (
+            cur_engine != "apple"
+            and args.model not in models_for(cur_engine)
+        ):
+            inferred = engine_for_model(args.model)
+            if inferred is not None and inferred != cur_engine:
+                config = _apply_engine_override(config, inferred)
         config = config.with_overrides(model=args.model)
     if args.language:
         config = config.with_overrides(language=args.language)
@@ -445,6 +555,22 @@ def main(argv: list[str] | None = None) -> int:
         config = config.with_overrides(gpu_device=args.gpu_device)
     if args.threads is not None:
         config = config.with_overrides(n_threads=args.threads)
+
+    try:
+        config.validate()
+    except ValueError as exc:
+        print(f"config error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.save_config:
+        target = args.config if args.config is not None else default_config_path()
+        try:
+            saved = save_config(config, target)
+        except OSError as exc:
+            print(f"config error: cannot save {target}: {exc}", file=sys.stderr)
+            return 1
+        print(f"config saved: {saved}", file=sys.stderr)
+        return 0
 
     if args.diagnose:
         return _diagnose(config)

@@ -15,44 +15,27 @@ is optional; when omitted only the primary key is wired.
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import sys
 import tomllib
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
 from platformdirs import user_config_dir
 
-APP_NAME = "speakinput"
-
-# Curated models exposed by default. The `.en` variants are English-only and
-# faster; the multilingual variants (`tiny`, `base`, `small`, `medium`,
-# `large-v3`) are slower per call but support Chinese and auto-detection.
-# `large-v3` is whisper's best accuracy model (~3.1 GB) — recommended when
-# you have the RAM to spare and the latency budget to absorb a slower
-# decode. Any absolute path to a .bin file is also accepted at the
-# CLI/ensure_model layer.
-VALID_MODELS = (
-    "tiny.en",
-    "base.en",
-    "small.en",
-    "tiny",
-    "base",
-    "small",
-    "medium",
-    "large-v3",
+from speakinput.languages import VALID_LANGUAGES
+from speakinput.models import (
+    APP_NAME,
+    ENGINES,
+    ModelNotFoundError,
+    get_spec,
+    models_for,
 )
-# Languages that are always supported. `auto` translates to pywhispercpp's
-# `language=None`, which triggers per-utterance language identification.
-VALID_LANGUAGES = ("auto", "en", "zh")
 VALID_HOTKEYS = ("alt_r", "ctrl_r", "cmd_r", "shift_r", "caps_lock", "f12")
 VALID_ZH_CONVERSION = ("off", "simplified", "traditional")
-
-
-# Model names that are English-only. Pairing one with a non-English language
-# would be a misconfiguration; we surface it at validate() time.
-_ENGLISH_ONLY_MODELS = frozenset({"tiny.en", "base.en", "small.en"})
 
 
 # --- embedded-software-engineer lexical bias -------------------------------
@@ -264,7 +247,7 @@ class InjectConfig:
 
 VALID_INJECT_BACKENDS = ("auto", "pynput", "wtype", "ydotool")
 
-VALID_ENGINES = ("whispercpp", "faster_whisper", "apple")
+VALID_ENGINES = ENGINES
 
 
 @dataclass(frozen=True)
@@ -449,21 +432,32 @@ class Config:
         )
 
     def validate(self) -> None:
+        if self.transcribe.engine not in VALID_ENGINES:
+            raise ValueError(
+                f"transcribe.engine must be one of {VALID_ENGINES}, "
+                f"got {self.transcribe.engine!r}"
+            )
+        engine = self.transcribe.engine
         for label, profile in (("primary", self.primary), ("secondary", self.secondary)):
             if profile is None:
                 continue
-            if profile.model not in VALID_MODELS:
-                raise ValueError(
-                    f"profile.{label}.model must be one of {VALID_MODELS}, "
-                    f"got {profile.model!r}"
-                )
+            spec = None
+            if engine != "apple":
+                try:
+                    spec = get_spec(engine, profile.model)
+                except ModelNotFoundError:
+                    raise ValueError(
+                        f"profile.{label}.model must be one of {models_for(engine)} "
+                        f"with engine={engine!r}, got {profile.model!r}"
+                    ) from None
             if profile.language not in VALID_LANGUAGES:
                 raise ValueError(
                     f"profile.{label}.language must be one of {VALID_LANGUAGES}, "
                     f"got {profile.language!r}"
                 )
             if (
-                profile.model in _ENGLISH_ONLY_MODELS
+                spec is not None
+                and spec.english_only
                 and profile.language not in ("auto", "en")
             ):
                 raise ValueError(
@@ -523,11 +517,6 @@ class Config:
                 f"inject.backend must be one of {VALID_INJECT_BACKENDS}, "
                 f"got {self.inject.backend!r}"
             )
-        if self.transcribe.engine not in VALID_ENGINES:
-            raise ValueError(
-                f"transcribe.engine must be one of {VALID_ENGINES}, "
-                f"got {self.transcribe.engine!r}"
-            )
         if not isinstance(self.transcribe.use_gpu, (bool, type(None))):
             raise ValueError(
                 f"transcribe.use_gpu must be a bool or 'auto', "
@@ -578,6 +567,35 @@ class Config:
                 f"recovery.busy_lock_timeout_s must be >= 0 (0 disables), "
                 f"got {self.recovery.busy_lock_timeout_s}"
             )
+
+    def to_toml(self) -> str:
+        """Serialize this effective config to TOML (no comments preserved)."""
+        lines = [
+            "# Speak Input configuration",
+            "# Saved by `speakinput --save-config`.",
+            "",
+        ]
+
+        def _append_table(table: str, obj: Any) -> None:
+            lines.append(f"[{table}]")
+            for f in fields(obj):
+                value = getattr(obj, f.name)
+                if table == "transcribe" and f.name == "use_gpu" and value is None:
+                    lines.append('use_gpu = "auto"')
+                    continue
+                if value is None:
+                    continue
+                lines.append(f"{f.name} = {_toml_value(value)}")
+            lines.append("")
+
+        _append_table("profile.primary", self.primary)
+        if self.secondary is not None:
+            _append_table("profile.secondary", self.secondary)
+        _append_table("audio", self.audio)
+        _append_table("inject", self.inject)
+        _append_table("transcribe", self.transcribe)
+        _append_table("recovery", self.recovery)
+        return "\n".join(lines).rstrip() + "\n"
 
     def with_overrides(self, **overrides: Any) -> "Config":
         """Return a copy with select fields overridden (used by CLI flags).
@@ -644,8 +662,34 @@ class Config:
         )
 
 
+def _toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (int, float)):
+        return repr(value)
+    raise TypeError(f"cannot serialize value of type {type(value).__name__} to TOML")
+
+
 def default_config_path() -> Path:
     return Path(user_config_dir(APP_NAME, appauthor=False)) / "config.toml"
+
+
+def save_config(config: Config, path: Path) -> Path:
+    """Atomically write `config` as TOML to `path`."""
+    path = Path(path).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    try:
+        tmp.write_text(config.to_toml(), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return path
 
 
 def load_config(path: Path | None = None) -> tuple["Config", Path | None]:

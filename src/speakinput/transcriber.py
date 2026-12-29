@@ -34,6 +34,7 @@ at a glance whether the rebuild succeeded.
 
 from __future__ import annotations
 
+import os
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -41,10 +42,31 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from speakinput.languages import (
+    apple_locale,
+    sherpa_language,
+    whisper_language,
+)
+from speakinput.models import (
+    QWEN3_ASR_REQUIRED_FILES,
+    ensure_model,
+    resolve_for_language,
+    whisper_fallback_model,
+)
+
 try:
     from pywhispercpp.model import Model as _WhisperModel
 except ImportError:  # pragma: no cover - exercised only when missing
     _WhisperModel = None
+
+# --- sherpa-onnx Qwen3-ASR constants --------------------------------------
+
+_SHERPA_MAX_NEW_TOKENS = 128
+_SHERPA_MAX_TOTAL_LEN = 512
+_SHERPA_FEATURE_DIM = 128
+_SHERPA_SAMPLE_RATE = 16000
+_SHERPA_SLICE_SECONDS = 15
+_SHERPA_DEFAULT_THREADS_CAP = 4
 
 
 # --- GPU backend probe ----------------------------------------------------
@@ -162,12 +184,17 @@ def _gpu_summary(use_gpu: bool | None, gpu_device: int) -> str:
     return f"{backend} (GPU {gpu_device})"
 
 
+def _normalize_language(language: str | None) -> str | None:
+    return whisper_language(language)
+
+
 class Transcriber(Protocol):
     def transcribe(
         self,
         audio: np.ndarray,
         sample_rate: int,
         initial_prompt: str | None = None,
+        language: str | None = None,
     ) -> str: ...
 
 
@@ -177,6 +204,8 @@ class TranscriberError(RuntimeError):
 
 class WhisperCppTranscriber:
     """Wraps pywhispercpp.Model with our config defaults.
+
+    ENGINE_NAME identifies the effective engine for the startup banner.
 
     The model is loaded eagerly in the constructor. The caller is expected to
     have already ensured the model file exists on disk (via
@@ -192,6 +221,8 @@ class WhisperCppTranscriber:
       warning in stderr).
     - `False` — force CPU.
     """
+
+    ENGINE_NAME = "whispercpp"
 
     def __init__(
         self,
@@ -255,6 +286,7 @@ class WhisperCppTranscriber:
         audio: np.ndarray,
         sample_rate: int,
         initial_prompt: str | None = None,
+        language: str | None = None,
     ) -> str:
         if audio.size == 0:
             return ""
@@ -273,12 +305,16 @@ class WhisperCppTranscriber:
             effective_prompt = None
         else:
             effective_prompt = initial_prompt
-        # When `_language is None` (auto), pywhispercpp runs the language
-        # identifier on the first 30s of audio and prints the detected
-        # language to stderr. We pass through whichever the caller set.
+        # Per-call language overrides the constructor default; "auto"
+        # normalizes to None (per-utterance language identification).
+        effective_language = (
+            self._language
+            if language is None
+            else _normalize_language(language)
+        )
         segments = self._model.transcribe(  # type: ignore[attr-defined]
             audio,
-            language=self._language,
+            language=effective_language,
             translate=self._translate,
             initial_prompt=effective_prompt,
         )
@@ -318,6 +354,8 @@ class FasterWhisperTranscriber:
     (faster-whisper downloads from HF on first use, similar to
     pywhispercpp).
     """
+
+    ENGINE_NAME = "faster_whisper"
 
     def __init__(
         self,
@@ -375,6 +413,7 @@ class FasterWhisperTranscriber:
         audio: np.ndarray,
         sample_rate: int,
         initial_prompt: str | None = None,
+        language: str | None = None,
     ) -> str:
         if audio.size == 0:
             return ""
@@ -385,9 +424,14 @@ class FasterWhisperTranscriber:
             effective_prompt = None
         else:
             effective_prompt = initial_prompt
+        effective_language = (
+            self._language
+            if language is None
+            else _normalize_language(language)
+        )
         segments, _info = self._model.transcribe(
             audio,
-            language=self._language,
+            language=effective_language,
             beam_size=self._beam_size,
             initial_prompt=effective_prompt,
         )
@@ -417,12 +461,7 @@ class AppleSpeechTranscriber:
     BCP-47 locale code.
     """
 
-    # Mapping from our language codes to Apple locale identifiers.
-    _LOCALE_MAP = {
-        "en": "en-US",
-        "zh": "zh-CN",
-        "auto": None,  # auto = use system locale
-    }
+    ENGINE_NAME = "apple"
 
     def __init__(
         self,
@@ -454,7 +493,7 @@ class AppleSpeechTranscriber:
                 "Requires macOS 13+ and speech recognition enabled in "
                 "System Settings → Keyboard → Dictation."
             )
-        self._language = self._LOCALE_MAP.get(language)
+        self._language = apple_locale(language)
         self._recognizer = SFSpeechRecognizer.alloc().init()
         del model, beam_size, translate, initial_prompt, use_gpu, gpu_device, n_threads
 
@@ -463,10 +502,12 @@ class AppleSpeechTranscriber:
         audio: np.ndarray,
         sample_rate: int,
         initial_prompt: str | None = None,
+        language: str | None = None,
     ) -> str:
         del initial_prompt
         if audio.size == 0:
             return ""
+        locale = self._language if language is None else apple_locale(language)
         # Apple's SFSpeechRecognizer works with audio files, not raw
         # numpy arrays. We write the audio to a temporary WAV file,
         # then feed it to the recognizer. This adds ~50ms of I/O
@@ -490,10 +531,10 @@ class AppleSpeechTranscriber:
                 from Speech import SFSpeechURLRecognitionRequest
 
                 request = SFSpeechURLRecognitionRequest.alloc().initWithURL_(url)
-                if self._language:
+                if locale:
                     from Locale import NSLocale
 
-                    request.setLocale_(NSLocale.localeWithLocaleIdentifier_(self._language))
+                    request.setLocale_(NSLocale.localeWithLocaleIdentifier_(locale))
             except ImportError:
                 return ""
             # SFSpeechRecognizer is async; we need to wait for the
@@ -527,6 +568,176 @@ class AppleSpeechTranscriber:
                 pass
 
 
+def _sherpa_language_option(language: str | None) -> str | None:
+    return sherpa_language(language)
+
+
+class SherpaOnnxTranscriber:
+    """Wraps sherpa-onnx Qwen3-ASR (offline) for one model directory.
+
+    CPU only in this release (the PyPI wheel is CPU-only). `initial_prompt`,
+    `beam_size`, `translate`, and `gpu_device` are ignored. Language is
+    applied per call via the stream option; audio longer than
+    `_SHERPA_SLICE_SECONDS` is split into consecutive slices so the export's
+    KV budget cannot silently truncate a long press.
+    """
+
+    ENGINE_NAME = "sherpa_onnx"
+
+    def __init__(
+        self,
+        model: str | Path = "",
+        language: str = "auto",
+        beam_size: int = 1,
+        translate: bool = False,
+        initial_prompt: str = "",
+        *,
+        use_gpu: bool | None = None,
+        gpu_device: int = 0,
+        n_threads: int = 0,
+    ) -> None:
+        del beam_size, translate, initial_prompt, gpu_device
+        if n_threads < 0:
+            raise TranscriberError(f"n_threads must be >= 0 (0 = auto), got {n_threads}")
+        model_dir = Path(model)
+        if not model_dir.is_dir():
+            raise TranscriberError(f"sherpa_onnx model directory not found: {model_dir}")
+        missing = [
+            rel
+            for rel in QWEN3_ASR_REQUIRED_FILES
+            if not (model_dir / rel).is_file()
+            or (model_dir / rel).stat().st_size <= 0
+        ]
+        if missing:
+            raise TranscriberError(
+                f"sherpa_onnx model directory incomplete ({model_dir}): "
+                f"missing or empty {', '.join(missing)}"
+            )
+        try:
+            import sherpa_onnx
+        except Exception as exc:  # broken native wheel raises OSError/RuntimeError
+            raise TranscriberError(
+                "sherpa_onnx is not installed. Install with `pip install sherpa-onnx`."
+            ) from exc
+        factory = getattr(
+            getattr(sherpa_onnx, "OfflineRecognizer", None),
+            "from_qwen3_asr",
+            None,
+        )
+        if factory is None:
+            raise TranscriberError(
+                "installed sherpa_onnx has no Qwen3-ASR support (need >=2.0.4)."
+            )
+        if use_gpu is True:
+            print(
+                "[transcribe] warning: sherpa_onnx runs CPU-only "
+                "(PyPI wheel is CPU-only); ignoring use_gpu",
+                file=sys.stderr,
+                flush=True,
+            )
+        self._language = _sherpa_language_option(language)
+        threads = (
+            n_threads
+            if n_threads > 0
+            else min(_SHERPA_DEFAULT_THREADS_CAP, os.cpu_count() or 1)
+        )
+        try:
+            self._recognizer = factory(
+                conv_frontend=str(model_dir / "conv_frontend.onnx"),
+                encoder=str(model_dir / "encoder.int8.onnx"),
+                decoder=str(model_dir / "decoder.int8.onnx"),
+                tokenizer=str(model_dir / "tokenizer"),
+                num_threads=threads,
+                sample_rate=_SHERPA_SAMPLE_RATE,
+                feature_dim=_SHERPA_FEATURE_DIM,
+                decoding_method="greedy_search",
+                debug=False,
+                provider="cpu",
+                max_total_len=_SHERPA_MAX_TOTAL_LEN,
+                max_new_tokens=_SHERPA_MAX_NEW_TOKENS,
+                temperature=1e-6,
+                top_p=0.8,
+                seed=42,
+            )
+        except Exception as exc:
+            raise TranscriberError(
+                f"failed to initialise sherpa_onnx Qwen3-ASR: {exc}"
+            ) from exc
+
+    def transcribe(
+        self,
+        audio: np.ndarray,
+        sample_rate: int,
+        initial_prompt: str | None = None,
+        language: str | None = None,
+    ) -> str:
+        del initial_prompt
+        if audio.size == 0:
+            return ""
+        lang = (
+            self._language
+            if language is None
+            else _sherpa_language_option(language)
+        )
+        samples = np.ascontiguousarray(audio, dtype=np.float32)
+        slice_len = _SHERPA_SLICE_SECONDS * max(1, sample_rate)
+        parts: list[str] = []
+        for start in range(0, samples.size, slice_len):
+            chunk = samples[start : start + slice_len]
+            stream = self._recognizer.create_stream()
+            if lang:
+                stream.set_option("language", lang)
+            stream.accept_waveform(sample_rate, chunk)
+            self._recognizer.decode_stream(stream)
+            text = (getattr(stream.result, "text", "") or "").strip()
+            if text:
+                parts.append(text)
+        return " ".join(parts)
+
+
+def engine_available(engine: str) -> tuple[bool, str | None]:
+    """Return (usable, reason) without raising for any import/load failure."""
+    try:
+        if engine == "whispercpp":
+            try:
+                from pywhispercpp.model import Model as _M  # noqa: F401
+            except ImportError:
+                return False, "pywhispercpp is not installed"
+            return True, None
+        if engine == "faster_whisper":
+            try:
+                from faster_whisper import WhisperModel as _M  # noqa: F401
+            except ImportError:
+                return False, "faster_whisper is not installed"
+            return True, None
+        if engine == "apple":
+            if sys.platform != "darwin":
+                return False, "only available on macOS"
+            from Speech import SFSpeechRecognizer
+            if not SFSpeechRecognizer.isAvailable():
+                return False, "SFSpeechRecognizer is not available on this system"
+            return True, None
+        if engine == "sherpa_onnx":
+            try:
+                import sherpa_onnx
+            except Exception:
+                return False, "sherpa_onnx is not installed"
+            factory = getattr(
+                getattr(sherpa_onnx, "OfflineRecognizer", None),
+                "from_qwen3_asr",
+                None,
+            )
+            if factory is None:
+                return (
+                    False,
+                    "installed sherpa_onnx has no Qwen3-ASR support (need >=2.0.4)",
+                )
+            return True, None
+    except Exception as exc:
+        return False, str(exc) or exc.__class__.__name__
+    return False, f"unknown engine {engine!r}"
+
+
 # --- engine registry -------------------------------------------------------
 #
 # The registry maps engine name -> transcriber class. The factory
@@ -545,6 +756,7 @@ def _register_engine(name: str, cls: type) -> None:
 _register_engine("whispercpp", WhisperCppTranscriber)
 _register_engine("faster_whisper", FasterWhisperTranscriber)
 _register_engine("apple", AppleSpeechTranscriber)
+_register_engine("sherpa_onnx", SherpaOnnxTranscriber)
 
 
 def create_transcriber(
@@ -558,6 +770,7 @@ def create_transcriber(
     use_gpu: bool | None = None,
     gpu_device: int = 0,
     n_threads: int = 0,
+    allow_fallback: bool = True,
 ) -> "Transcriber":
     """Create a transcriber for the named engine, with fallback.
 
@@ -567,6 +780,10 @@ def create_transcriber(
     means the app never fails to start just because an optional engine
     was requested but isn't installed — the user gets a working
     whispercpp transcriber instead.
+
+    `allow_fallback=False` re-raises `TranscriberError` instead (used by
+    the app's bounded reload path, which performs the fallback's model
+    download outside the timeout).
     """
     cls = _ENGINE_REGISTRY.get(engine)
     if cls is None:
@@ -588,16 +805,20 @@ def create_transcriber(
             n_threads=n_threads,
         )
     except TranscriberError as exc:
-        if engine == "whispercpp":
+        if engine == "whispercpp" or not allow_fallback:
             raise
+        fallback_model, _ = resolve_for_language(
+            "whispercpp", whisper_fallback_model(model), language
+        )
         print(
             f"[transcribe] engine {engine!r} unavailable ({exc}); "
-            f"falling back to whispercpp",
+            f"falling back to whispercpp with model {fallback_model!r}",
             file=sys.stderr,
             flush=True,
         )
+        fallback_ref = ensure_model(fallback_model, engine="whispercpp")
         return WhisperCppTranscriber(
-            model=model,
+            model=fallback_ref,
             language=language,
             beam_size=beam_size,
             translate=translate,
@@ -608,6 +829,25 @@ def create_transcriber(
         )
 
 
+def engine_gpu_summary(
+    engine: str, use_gpu: bool | None, gpu_device: int
+) -> str:
+    """One-line compute summary for the startup banner, per engine."""
+    if engine == "whispercpp":
+        return _gpu_summary(use_gpu, gpu_device)
+    if engine == "faster_whisper":
+        if use_gpu is False:
+            return "cpu (forced off)"
+        if _probe_gpu_backend() == "cuda":
+            return f"cuda (GPU {gpu_device})"
+        return "cpu"
+    if engine == "apple":
+        return "system (SFSpeechRecognizer)"
+    if engine == "sherpa_onnx":
+        return "cpu (sherpa-onnx wheel)"
+    return "unknown engine"
+
+
 # Allow `from speakinput.transcriber import _GPU_BACKEND_MARKERS` for tests
 # that want to assert against the table without re-defining it.
 __all__ = [
@@ -616,7 +856,10 @@ __all__ = [
     "WhisperCppTranscriber",
     "FasterWhisperTranscriber",
     "AppleSpeechTranscriber",
+    "SherpaOnnxTranscriber",
     "create_transcriber",
+    "engine_available",
+    "engine_gpu_summary",
     "_GPU_BACKEND_MARKERS",
     "_LIB_NAMES",
     "_locate_libwhisper",

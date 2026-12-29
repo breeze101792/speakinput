@@ -682,3 +682,159 @@ def test_from_dict_use_gpu_garbage_string_is_left_for_validate():
     with a clear message rather than silently coercing it."""
     cfg = Config.from_dict({"transcribe": {"use_gpu": "maybe"}})
     assert cfg.transcribe.use_gpu == "maybe"
+
+
+# --- STT engine/model matrix ------------------------------------------------
+
+
+def test_sherpa_engine_accepts_only_qwen_model():
+    Config(
+        transcribe=TranscribeConfig(engine="sherpa_onnx"),
+        primary=Profile(model="qwen3-asr-0.6b"),
+    ).validate()
+    with pytest.raises(ValueError, match="profile.primary.model must be one of") as exc:
+        Config(
+            transcribe=TranscribeConfig(engine="sherpa_onnx"),
+            primary=Profile(model="small"),
+        ).validate()
+    assert "qwen3-asr-0.6b" in str(exc.value)
+    assert "sherpa_onnx" in str(exc.value)
+    with pytest.raises(ValueError, match="profile.secondary.model must be one of"):
+        Config(
+            transcribe=TranscribeConfig(engine="sherpa_onnx"),
+            primary=Profile(model="qwen3-asr-0.6b"),
+            secondary=Profile(key="cmd_r", model="small", language="zh"),
+        ).validate()
+
+
+def test_unknown_engine_rejected_first():
+    with pytest.raises(ValueError, match="transcribe.engine must be one of"):
+        Config(transcribe=TranscribeConfig(engine="nope")).validate()
+
+
+def test_qwen_model_rejected_with_other_engines():
+    for engine in ("whispercpp", "faster_whisper"):
+        with pytest.raises(ValueError, match=engine):
+            Config(
+                transcribe=TranscribeConfig(engine=engine),
+                primary=Profile(model="qwen3-asr-0.6b"),
+            ).validate()
+
+
+def test_turbo_models_validation():
+    for name in ("large-v3-turbo", "large-v3-turbo-q5_0", "large-v3-turbo-q8_0"):
+        Config(primary=Profile(model=name, language="zh")).validate()
+        Config(
+            transcribe=TranscribeConfig(engine="whispercpp"),
+            primary=Profile(model=name, language="auto"),
+        ).validate()
+    Config(
+        transcribe=TranscribeConfig(engine="faster_whisper"),
+        primary=Profile(model="large-v3-turbo", language="zh"),
+    ).validate()
+    for name in ("large-v3-turbo-q5_0", "large-v3-turbo-q8_0"):
+        with pytest.raises(ValueError, match="faster_whisper"):
+            Config(
+                transcribe=TranscribeConfig(engine="faster_whisper"),
+                primary=Profile(model=name),
+            ).validate()
+
+
+def test_apple_ignores_model_and_english_only_rule():
+    Config(
+        transcribe=TranscribeConfig(engine="apple"),
+        primary=Profile(model="qwen3-asr-0.6b", language="zh"),
+    ).validate()
+    Config(
+        transcribe=TranscribeConfig(engine="apple"),
+        primary=Profile(model="small.en", language="zh"),
+    ).validate()
+
+
+def test_en_model_auto_still_valid_but_zh_rejected():
+    Config(primary=Profile(model="base.en", language="auto")).validate()
+    with pytest.raises(ValueError, match="English-only"):
+        Config(primary=Profile(model="base.en", language="zh")).validate()
+
+
+def test_existing_default_config_validates():
+    Config().validate()
+
+
+def test_japanese_language_supported():
+    Config(primary=Profile(model="small", language="ja")).validate()
+    Config(
+        transcribe=TranscribeConfig(engine="sherpa_onnx"),
+        primary=Profile(model="qwen3-asr-0.6b", language="ja"),
+    ).validate()
+    with pytest.raises(ValueError, match="English-only"):
+        Config(primary=Profile(model="base.en", language="ja")).validate()
+
+
+def test_language_mapping_table():
+    from speakinput.config import VALID_LANGUAGES
+    from speakinput.languages import (
+        LANGUAGES,
+        apple_locale,
+        fallback_language,
+        sherpa_language,
+        whisper_language,
+    )
+
+    assert VALID_LANGUAGES == tuple(LANGUAGES) == ("auto", "en", "zh", "ja")
+    assert whisper_language("auto") is None
+    assert whisper_language("en") == "en"
+    assert whisper_language("zh") == "zh"
+    assert whisper_language("ja") == "ja"
+    assert whisper_language(None) is None
+    assert sherpa_language("auto") is None
+    assert sherpa_language(None) is None
+    assert sherpa_language("en") == "English"
+    assert sherpa_language("zh") == "Chinese"
+    assert sherpa_language("ja") == "Japanese"
+    assert apple_locale("auto") is None
+    assert apple_locale("en") == "en-US"
+    assert apple_locale("zh") == "zh-CN"
+    assert apple_locale("ja") == "ja-JP"
+    assert fallback_language("auto") == "en"
+    assert fallback_language("en") is None
+
+
+def test_config_to_toml_roundtrip(tmp_path):
+    cfg = Config(
+        primary=Profile(
+            key="alt_r",
+            model="qwen3-asr-0.6b",
+            language="ja",
+            beam_size=3,
+            initial_prompt='C, "quoted", 日本語',
+            zh_conversion="simplified",
+        ),
+        secondary=Profile(key="cmd_r", model="qwen3-asr-0.6b", language="zh"),
+        transcribe=TranscribeConfig(
+            engine="sherpa_onnx", use_gpu=True, gpu_device=2, n_threads=5
+        ),
+    )
+    text = cfg.to_toml()
+    path = tmp_path / "roundtrip.toml"
+    path.write_text(text, encoding="utf-8")
+    loaded = Config.from_toml(path)
+    loaded.validate()
+    assert loaded.primary == cfg.primary
+    assert loaded.secondary == cfg.secondary
+    assert loaded.transcribe == cfg.transcribe
+    assert loaded.audio == cfg.audio
+    assert loaded.inject == cfg.inject
+    assert loaded.recovery == cfg.recovery
+
+
+def test_config_to_toml_default_use_gpu_roundtrip(tmp_path):
+    cfg = Config()  # use_gpu None -> "auto" -> None
+    text = cfg.to_toml()
+    assert 'use_gpu = "auto"' in text
+    path = tmp_path / "default.toml"
+    path.write_text(text, encoding="utf-8")
+    loaded = Config.from_toml(path)
+    assert loaded.transcribe.use_gpu is None
+    assert loaded.secondary is None
+    assert loaded.primary == cfg.primary
