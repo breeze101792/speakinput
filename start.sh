@@ -9,6 +9,8 @@
 #
 # Idempotent: re-running is fast (skips pip install if already up to date).
 # Args are forwarded to `speakinput` (e.g. `./start.sh --diagnose`).
+# `--help` / `-h` prints start.sh's own usage, including the GPU selection
+# flags passed through to speakinput; `--cli-help` forwards `--help` instead.
 
 set -euo pipefail
 
@@ -20,6 +22,63 @@ VENV_DIR=".venv_${HOSTNAME_SHORT}"
 log() { printf '\033[1;34m[start.sh]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[start.sh]\033[0m %s\n' "$*" >&2; }
 err() { printf '\033[1;31m[start.sh]\033[0m %s\n' "$*" >&2; }
+
+usage() {
+    cat <<EOF
+start.sh — bootstrap the speakinput venv and launch it.
+
+Creates .venv_<hostname> on first run (Python 3.11+), installs the package
+in editable mode with the [menu] extra, seeds the user config file from
+config.example.toml, refuses to start if another instance is running, and
+then execs \`speakinput\` with all arguments forwarded.
+
+Usage:
+    ./start.sh [--help|-h|help]
+    ./start.sh [OPTIONS...]
+
+Own options:
+    --help, -h, help   Print this message and exit.
+    --cli-help         Forward --help to speakinput and exit (full CLI help).
+
+GPU selection (forwarded to speakinput):
+    --gpu              Force GPU acceleration on. Logs a warning and falls
+                       back to CPU if the pywhispercpp wheel is CPU-only.
+    --no-gpu           Force CPU (useful for power-saving on laptops).
+    --gpu-device N     Use GPU index N when multiple GPUs are present
+                       (default: 0).
+    --threads N        Number of CPU threads for the CPU path
+                       (default: 0 = auto).
+
+    GPU use requires a GPU-enabled pywhispercpp wheel. Run ./setup.sh once
+    to build it; the startup banner shows the active backend.
+
+Other common forwarded options:
+    -m, --model NAME              Override primary profile's model
+    -g, --language CODE           Override primary profile's language
+    -c, --config PATH             Path to config.toml
+    -C, --edit-config             Open config.toml in an editor and exit
+    -l, --list-devices            List audio input devices and exit
+    -L, --list-models             List whisper models and exit
+    -D, --diagnose                Record 2s and print audio stats
+    -n, --no-inject               Print transcript to stderr instead of typing
+    -d, --debug                   Log every key event and transcript
+    -T, --no-trailing-space       Don't append a space after each transcript
+    -S, --silence-threshold F     RMS floor below which audio is skipped
+    -A, --auto-stop-seconds F     Auto-stop after this many seconds of silence
+    -P, --initial-prompt TEXT     Vocabulary bias for the primary profile
+    --pause-media / --no-pause-media  Toggle media pause on press
+    -v, --verbose                 Enable debug logging
+EOF
+}
+
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" ]]; then
+    usage
+    exit 0
+fi
+if [[ "${1:-}" == "--cli-help" ]]; then
+    shift
+    set -- --help "$@"
+fi
 
 # 1. Find a usable Python (>= 3.11). Prefer the venv if it exists, since the
 #    user may have bootstrapped with a different interpreter.

@@ -141,6 +141,8 @@ Once the wheel is GPU-enabled, the app auto-detects and uses it. You can overrid
 ./start.sh --no-gpu             # force CPU (useful for power-saving on laptops)
 ./start.sh --gpu-device 1       # use the second GPU when multiple are present
 ./start.sh --threads 16         # use 16 CPU threads for the CPU path
+./start.sh --help               # start.sh usage, including these flags
+./start.sh --cli-help           # speakinput's own argparse help
 ```
 
 Or in `config.toml`:
