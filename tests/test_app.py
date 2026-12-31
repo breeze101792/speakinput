@@ -1225,8 +1225,8 @@ def test_run_prints_startup_banner(monkeypatch, capsys):
     )
     assert captured.err.startswith("╭─ speakinput")
     assert "config : (defaults — no config.toml found)" in flat
-    assert "1 key=alt_r · model=small · language=auto→auto · prompt=set · zh_conversion=traditional" in flat
-    assert "2 key=cmd_r · model=small · language=zh→zh · prompt=set · zh_conversion=traditional" in flat
+    assert "1 key=alt_r · model=small · language=auto · prompt=set · zh_conversion=traditional" in flat
+    assert "2 key=cmd_r · model=small · language=zh · prompt=set · zh_conversion=traditional" in flat
     # Both profiles share the same model file -> dedupe message shown.
     assert "models : loaded 1 into memory (shared: 1 transcriber, 2 profiles)" in flat
     assert "audio :" in flat
@@ -2927,4 +2927,4 @@ def test_banner_box_adapts_to_terminal_width(monkeypatch, capsys):
     assert "╭─ speakinput" in wide[0]
     # Content wraps in the narrow box and stays on one line in the wide one.
     assert any("qwen3-asr-0.6b" in line for line in narrow)
-    assert any("language=en→en" in line for line in wide)
+    assert any("language=en " in line for line in wide)

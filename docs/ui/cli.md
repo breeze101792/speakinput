@@ -96,9 +96,12 @@ The startup summary is printed to stderr inside a box:
 The box width follows the terminal width (fallback 80 columns when not a
 TTY, minimum 40): lines wider than the box wrap on word/clause boundaries
 with a hanging indent. `[startup] hotkey   : ...` is printed after the box.
-The profile model is effective; `language=code→mapped` shows the
-engine-specific value. After a fallback the summary shows `whispercpp` and
-the fallback model.
+The profile model is effective. `language=code` is printed when the
+engine-specific value equals the configured code (`auto`, `en`, `zh`, `ja` on
+whispercpp); `language=code→mapped` appears only when the engine value
+differs (`zh→Chinese` on sherpa, `zh→zh-CN` on apple, `auto→system` on
+apple). After a fallback the summary shows `whispercpp` and the fallback
+model.
 
 ## Warnings
 

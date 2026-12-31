@@ -205,7 +205,7 @@ def test_banner_shows_effective_engine_and_model(capsys):
     )
     app._print_banner()
     err = capsys.readouterr().err
-    assert "1  key=alt_r · model=small · language=en→en" in err
+    assert "1  key=alt_r · model=small · language=en · prompt=" in err
     assert "engine     : whispercpp ·" in err
     assert "sherpa_onnx" not in err.split("engine     :")[1].splitlines()[0]
 

@@ -2205,9 +2205,12 @@ class App:
                 mapped = apple_locale(p.language) or "system"
             else:
                 mapped = whisper_language(p.language) or "auto"
+            language = (
+                p.language if mapped == p.language else f"{p.language}→{mapped}"
+            )
             profile_lines.append(
                 f"{i}  key={p.key} · model={eff_model} · "
-                f"language={p.language}→{mapped} · prompt={prompt} · "
+                f"language={language} · prompt={prompt} · "
                 f"zh_conversion={p.zh_conversion}"
             )
         distinct = len({id(t) for t in self.transcribers.values()})
