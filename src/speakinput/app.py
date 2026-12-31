@@ -37,6 +37,7 @@ from speakinput.models import (
     resolve_for_language,
     whisper_fallback_model,
 )
+from speakinput.preflight import required_ok, run_preflight
 from speakinput.silence import SilenceWatchdog, analyse_speech, trim_trailing_silence
 from speakinput.transcriber import (
     Transcriber,
@@ -775,6 +776,8 @@ class App:
         self.feedback = feedback or NullFeedback()
         self.dry_run = dry_run
         self.debug = debug
+        # Populated by run() before the banner is printed.
+        self._deps_checks: list[Any] | None = None
         self._shutdown = threading.Event()
         self._busy = threading.Lock()
         # Serializes the chunked-release body: when auto-stop fires
@@ -1970,6 +1973,14 @@ class App:
         return cb
 
     def run(self) -> None:
+        # Sanity-check the runtime environment first: a missing or broken
+        # package must show up in the info frame with its name and fix, not
+        # silently disable a feature later (e.g. zh_conversion without
+        # opencc). A required failure stops before any download or listener.
+        self._deps_checks = run_preflight(self.config)
+        if not required_ok(self._deps_checks):
+            self._print_banner()
+            raise SystemExit(2)
         # Bootstrap: ensure models are on disk BEFORE we start the hotkey
         # listener, so the user never sees a 141 MB download start mid-session.
         # If the test (or another caller) injected transcribers, skip.
@@ -2220,11 +2231,29 @@ class App:
             if total > 1 and distinct == 1
             else ""
         )
+        checks = self._deps_checks
+        if checks is None:
+            checks = run_preflight(cfg)
+        if all(check.ok for check in checks):
+            deps_lines = [
+                "deps       : ok — " + ", ".join(check.name for check in checks)
+            ]
+        else:
+            deps_lines = []
+            for check in checks:
+                if check.ok:
+                    continue
+                status = "FAIL" if check.required else "warn"
+                line = f"deps       : {status} {check.name}: {check.detail}"
+                if check.remedy:
+                    line += f" — fix: {check.remedy}"
+                deps_lines.append(line)
         lines = [
             f"config     : {source_str}",
             f"engine     : {effective_engine} · "
             f"{engine_gpu_summary(effective_engine, cfg.transcribe.use_gpu, cfg.transcribe.gpu_device)}",
             f"models     : loaded {distinct} into memory{dedupe_str}",
+            *deps_lines,
             f"audio      : {cfg.audio.sample_rate} Hz · device={device}",
             f"gates      : rms<{threshold_str} → skip · speech {speech_str} · "
             f"auto-stop after {auto_stop_str}",

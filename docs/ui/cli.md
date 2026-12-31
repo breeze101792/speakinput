@@ -74,6 +74,40 @@ model ready: /home/<user>/.cache/speakinput/models/sherpa-onnx-qwen3-asr-0.6B-in
 On cached fast path only `checking model qwen3-asr-0.6b...` and
 `model ready: <dir>` are printed. Progress steps are every 10 %.
 
+## `--check-deps` output
+
+One line per check on stdout, and a `fix:` line after a failure:
+
+```
+[deps] ok   numpy: imported
+[deps] ok   sounddevice: imported
+[deps] ok   pyperclip: imported
+[deps] ok   platformdirs: imported
+[deps] ok   pynput: imported
+[deps] ok   engine:whispercpp: available
+[deps] ok   opencc: ready (s2t)
+```
+
+Failure example:
+
+```
+[deps] FAIL opencc: ModuleNotFoundError: No module named 'opencc'
+[deps]      fix: ./start.sh (or pip install -e ".[menu]")
+```
+
+Exit 0 when every required check passes, 1 when a required check failed,
+2 on a config error (`config error: ...` on stderr). Linux adds an
+`evdev` check; `opencc` reports `not needed (zh_conversion=off)` when no
+profile converts.
+
+A non-default engine that is unavailable is a warning, not a failure —
+the app falls back to whispercpp:
+
+```
+[deps] warn engine:sherpa_onnx: sherpa_onnx is not installed (app falls back to whispercpp)
+[deps]      fix: pip install -e ".[sherpa]"
+```
+
 ## Startup banner
 
 The startup summary is printed to stderr inside a box:
@@ -83,6 +117,7 @@ The startup summary is printed to stderr inside a box:
 │  config     : /home/<user>/.config/speakinput/config.toml             │
 │  engine     : sherpa_onnx · cpu (sherpa-onnx wheel)                   │
 │  models     : loaded 1 into memory (shared: 1 transcriber, 2 profiles)│
+│  deps       : ok — numpy, sounddevice, pyperclip, platformdirs, pynput, engine:whispercpp, opencc │
 │  audio      : 16000 Hz · device=default                               │
 │  gates      : rms<0.005 → skip · speech 80ms @2x noise · auto-stop after off │
 │  continuity : across-press hint within 30s (within-press always on)   │
@@ -102,6 +137,19 @@ whispercpp); `language=code→mapped` appears only when the engine value
 differs (`zh→Chinese` on sherpa, `zh→zh-CN` on apple, `auto→system` on
 apple). After a fallback the summary shows `whispercpp` and the fallback
 model.
+
+Before the banner, `App.run()` runs the dependency preflight. A failed
+check appears inside the frame on its own `deps` line, with the detail
+and fix command:
+
+```
+│  deps       : FAIL opencc: No module named 'opencc' — fix: ./start.sh (or pip install -e ".[menu]") │
+```
+
+A required failure (`FAIL`) prints the frame and exits 2 before model
+bootstrap or any listener starts. A non-default engine that is
+unavailable is `warn`: the frame prints and the app keeps running with
+the whispercpp fallback.
 
 ## Warnings
 

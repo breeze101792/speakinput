@@ -5,6 +5,8 @@
 # - Creates .venv_<hostname> on first run, upgrades pip, installs the
 #   package in editable mode (with the [menu] extra for the optional
 #   menu-bar indicator).
+# - Runs `speakinput --check-deps`; a missing or broken runtime dependency
+#   is reported and startup stops (no automatic package install).
 # - Runs `speakinput` from the venv.
 #
 # Idempotent: re-running is fast (skips pip install if already up to date).
@@ -143,20 +145,48 @@ fi
 # shellcheck disable=SC1091
 source "$VENV_DIR/bin/activate"
 
-# 3. Ensure the package is installed (editable). Skip if the egg-info exists
-#    AND every listed dep imports cleanly — a missing dep will fail the import
-#    probe and trigger a reinstall on the next run.
-need_install=1
-if [[ -d src/speakinput.egg-info ]]; then
-    if "$VENV_DIR/bin/python" -c 'import pywhispercpp, sounddevice, pynput, pyperclip, platformdirs, numpy' 2>/dev/null; then
-        need_install=0
-    fi
-fi
+# 3. First run: install the package (editable) so the venv has it at
+#    all. An existing install is never repaired here: `--check-deps`
+#    reports what is missing or broken and the user fixes it, start.sh
+#    does not download packages. Forward `--config`/`--engine` so the
+#    check covers the same profile the app will run.
+CHECK_ARGS=()
+_need_value=""
+for arg in "$@"; do
+    case "$arg" in
+        --config|--engine|-c)
+            CHECK_ARGS+=("$arg")
+            _need_value=1
+            ;;
+        --config=*|--engine=*)
+            CHECK_ARGS+=("$arg")
+            _need_value=""
+            ;;
+        *)
+            if [[ -n "$_need_value" ]]; then
+                CHECK_ARGS+=("$arg")
+                _need_value=""
+            fi
+            ;;
+    esac
+done
 
-if [[ $need_install -eq 1 ]]; then
+DEP_REPORT=""
+if [[ ! -d src/speakinput.egg-info ]]; then
     log "installing speakinput (this may take a minute on first run)"
     "$VENV_DIR/bin/python" -m pip install --quiet --upgrade pip
     "$VENV_DIR/bin/pip" install --quiet -e ".[menu]"
+fi
+
+# Exit 1 = a required package is missing or broken -> report and stop.
+# Exit 2 = config error -> let the app print its own config error.
+rc=0
+DEP_REPORT=$("$VENV_DIR/bin/python" -m speakinput.cli --check-deps \
+    ${CHECK_ARGS[@]+"${CHECK_ARGS[@]}"} 2>&1) || rc=$?
+if [[ $rc -eq 1 ]]; then
+    printf '%s\n' "$DEP_REPORT" >&2
+    err "dependency check failed — fix the packages listed above, then re-run"
+    exit 1
 fi
 
 # 4. Copy config.example.toml into the user config dir on first run, so the

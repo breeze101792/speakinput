@@ -2928,3 +2928,62 @@ def test_banner_box_adapts_to_terminal_width(monkeypatch, capsys):
     # Content wraps in the narrow box and stays on one line in the wide one.
     assert any("qwen3-asr-0.6b" in line for line in narrow)
     assert any("language=en " in line for line in wide)
+
+
+# --- startup dependency preflight -----------------------------------------
+
+
+def test_run_aborts_with_required_deps_failure(monkeypatch, capsys):
+    from speakinput.preflight import Check
+
+    app, _, _, _, _ = _build_app()
+    monkeypatch.setattr(
+        "speakinput.app.run_preflight",
+        lambda config: [Check("opencc", False, "ImportError: missing", "pip install -e .")],
+    )
+    with pytest.raises(SystemExit) as excinfo:
+        app.run()
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert "╭─ speakinput" in err
+    assert (
+        "deps       : FAIL opencc: ImportError: missing — fix: pip install -e ."
+        in err
+    )
+
+
+def test_run_continues_on_optional_dep_warning(monkeypatch, capsys):
+    from speakinput.preflight import Check
+
+    app, _, _, _, _ = _build_app()
+    monkeypatch.setattr(
+        "speakinput.app.run_preflight",
+        lambda config: [
+            Check("numpy", True, "imported"),
+            Check("engine:sherpa_onnx", False, "missing", "pip install", required=False),
+        ],
+    )
+    app._shutdown.set()
+    app.run()
+    err = capsys.readouterr().err
+    assert (
+        "deps       : warn engine:sherpa_onnx: missing — fix: pip install"
+        in err
+    )
+
+
+def test_banner_shows_deps_ok(monkeypatch, capsys):
+    from speakinput.preflight import Check
+
+    app, _, _, _, _ = _build_app()
+    monkeypatch.setattr(
+        "speakinput.app.run_preflight",
+        lambda config: [
+            Check("numpy", True, "imported"),
+            Check("opencc", True, "ready (s2t)"),
+        ],
+    )
+    app._shutdown.set()
+    app.run()
+    err = capsys.readouterr().err
+    assert "deps       : ok — numpy, opencc" in err

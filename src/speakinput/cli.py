@@ -189,6 +189,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Record for 2s and print the audio RMS without injecting text",
     )
     parser.add_argument(
+        "--check-deps",
+        action="store_true",
+        help="Check that every required runtime package is installed and "
+        "usable, then exit (0 = ok, 1 = dependency failed, 2 = config error)",
+    )
+    parser.add_argument(
         "-n",
         "--no-inject",
         action="store_true",
@@ -314,6 +320,34 @@ def _list_models() -> int:
     """List curated models grouped by engine (no config/package/download)."""
     print(_model_listing_text("curated models by engine:"))
     return 0
+
+
+def _check_deps(args) -> int:
+    """Run the preflight dependency check.
+
+    Exit 0 when every required check passed (warnings allowed), 1 when a
+    required check failed, 2 on a config error (not a package problem).
+    """
+    from speakinput.preflight import format_check, required_ok, run_preflight
+
+    try:
+        config, _ = load_config(args.config)
+    except Exception as exc:
+        print(f"config error: {exc}", file=sys.stderr)
+        return 2
+    if args.engine is not None:
+        config = _apply_engine_override(config, args.engine)
+    if args.model:
+        cur_engine = config.transcribe.engine
+        if cur_engine != "apple" and args.model not in models_for(cur_engine):
+            inferred = engine_for_model(args.model)
+            if inferred is not None and inferred != cur_engine:
+                config = _apply_engine_override(config, inferred)
+    checks = run_preflight(config)
+    for check in checks:
+        for line in format_check(check):
+            print(line)
+    return 0 if required_ok(checks) else 1
 
 
 def _apply_engine_override(config: Config, engine: str) -> Config:
@@ -540,6 +574,8 @@ def main(argv: list[str] | None = None) -> int:
         return _list_devices()
     if args.list_models:
         return _list_models()
+    if args.check_deps:
+        return _check_deps(args)
     # `-C` is an independent action — it must NOT acquire the single-
     # instance lock (we're not running the app) and must NOT load the
     # config (we're about to open it in an editor, not parse it).
