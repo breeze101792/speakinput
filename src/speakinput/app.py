@@ -117,6 +117,36 @@ _BANNER_MIN_COLUMNS = 40
 _BANNER_DEFAULT_COLUMNS = 80
 _BANNER_PROFILE_PREFIX = re.compile(r"^(  \d+  )")
 
+_ANSI_RESET = "\x1b[0m"
+_ANSI_RED = "\x1b[31m"
+_ANSI_YELLOW = "\x1b[33m"
+_BANNER_STATUS_COLORS = (
+    ("FAIL", _ANSI_RED),
+    ("warn", _ANSI_YELLOW),
+)
+
+
+def _banner_color_enabled(stream: Any) -> bool:
+    if os.environ.get("NO_COLOR"):
+        return False
+    isatty = getattr(stream, "isatty", None)
+    return bool(isatty and isatty())
+
+
+def _colorize_banner_line(line: str, *, enabled: bool) -> str:
+    """Color a deps status word in an already-formatted box line.
+
+    Applied after layout so ANSI escapes never affect box width.
+    """
+    if not enabled:
+        return line
+    for status, color in _BANNER_STATUS_COLORS:
+        token = f"deps       : {status} "
+        if token in line:
+            colored = f"deps       : {color}{status}{_ANSI_RESET} "
+            return line.replace(token, colored)
+    return line
+
 
 def _terminal_columns() -> int:
     cols = shutil.get_terminal_size((_BANNER_DEFAULT_COLUMNS, 24)).columns
@@ -2263,8 +2293,13 @@ class App:
             "profiles   :",
             *[f"  {line}" for line in profile_lines],
         ]
+        color = _banner_color_enabled(sys.stderr)
         for line in _format_banner_box(lines, title="speakinput"):
-            print(line, file=sys.stderr, flush=True)
+            print(
+                _colorize_banner_line(line, enabled=color),
+                file=sys.stderr,
+                flush=True,
+            )
 
     def shutdown(self) -> None:
         # Stop the background helpers first so they don't try to use

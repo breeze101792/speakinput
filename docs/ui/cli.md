@@ -149,7 +149,8 @@ and fix command:
 A required failure (`FAIL`) prints the frame and exits 2 before model
 bootstrap or any listener starts. A non-default engine that is
 unavailable is `warn`: the frame prints and the app keeps running with
-the whispercpp fallback.
+the whispercpp fallback. On a TTY, `FAIL` is printed in red and `warn` in
+yellow; color is off when stderr is not a TTY or `NO_COLOR` is set.
 
 ## Warnings
 

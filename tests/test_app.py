@@ -2987,3 +2987,60 @@ def test_banner_shows_deps_ok(monkeypatch, capsys):
     app.run()
     err = capsys.readouterr().err
     assert "deps       : ok — numpy, opencc" in err
+
+
+def test_banner_color_enabled_respects_tty_and_no_color(monkeypatch):
+    from speakinput.app import _banner_color_enabled
+
+    class Stream:
+        def __init__(self, tty):
+            self.tty = tty
+
+        def isatty(self):
+            return self.tty
+
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    assert _banner_color_enabled(Stream(True))
+    assert not _banner_color_enabled(Stream(False))
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert not _banner_color_enabled(Stream(True))
+
+
+def test_banner_colors_deps_status_on_tty(monkeypatch, capsys):
+    from speakinput.preflight import Check
+
+    app, _, _, _, _ = _build_app()
+    monkeypatch.setattr(
+        "speakinput.app.run_preflight",
+        lambda config: [
+            Check("opencc", False, "ImportError: missing", "pip install -e ."),
+            Check(
+                "engine:sherpa_onnx",
+                False,
+                "missing",
+                "pip install",
+                required=False,
+            ),
+        ],
+    )
+    monkeypatch.setattr("speakinput.app._banner_color_enabled", lambda stream: True)
+    with pytest.raises(SystemExit):
+        app.run()
+    err = capsys.readouterr().err
+    assert "\x1b[31mFAIL\x1b[0m opencc" in err
+    assert "\x1b[33mwarn\x1b[0m engine:sherpa_onnx" in err
+
+
+def test_banner_plain_deps_status_without_tty(monkeypatch, capsys):
+    from speakinput.preflight import Check
+
+    app, _, _, _, _ = _build_app()
+    monkeypatch.setattr(
+        "speakinput.app.run_preflight",
+        lambda config: [Check("opencc", False, "ImportError: missing", "pip install -e .")],
+    )
+    with pytest.raises(SystemExit):
+        app.run()
+    err = capsys.readouterr().err
+    assert "deps       : FAIL opencc" in err
+    assert "\x1b[" not in err
