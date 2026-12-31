@@ -51,3 +51,36 @@ fixed faster-whisper release) in README instead of pinning here.
 - `pytest tests/test_models.py tests/test_config.py tests/test_transcriber.py tests/test_app.py tests/test_cli.py tests/test_recovery.py tests/test_sherpa_transcriber.py tests/test_stt_app.py tests/test_stt_cli.py`
 - `ruff check src tests` (project style, line length 100).
 - Manual T-0036 on a machine with the sherpa extra installed.
+
+## Config TUI (`--tui`) additions
+
+- New required runtime dependency in `pyproject.toml`:
+  `tomlkit>=0.13,<1` (pure Python; comment-preserving TOML write, ADR-0006).
+  Re-run `pip install -e .` after adding it. Imported lazily inside
+  `config.save_config_preserving`; `import speakinput` and normal dictation
+  startup do not import it.
+- No new optional extra. `curses` is stdlib on macOS/Linux; Windows has no
+  `curses` and `--tui` reports the missing module and points at `-C`
+  (the dictation app itself is unaffected).
+- Frozen build (`speakinput.spec`): add `"curses"`, `"_curses"`, and
+  `"tomlkit"` to `HIDDEN_IMPORTS` so the PyInstaller binary keeps `--tui`.
+  `tomlkit` is pure Python and collects automatically, but listing it keeps
+  the intent explicit. Do not exclude `curses` on macOS/Linux builds.
+- User-facing docs to update outside `docs/`: `README.md` (mention
+  `speakinput --tui` next to `-C`), `config.example.toml` (header comment),
+  `DESIGN.md` (CLI/config section).
+- Packaging note (existing gap, not introduced here): `config.example.toml`
+  is not listed as package data in `pyproject.toml` and `speakinput.spec`
+  has `datas=[]`, so pip/frozen installs usually have no example to seed
+  from. `--tui` (like `-C`) still opens: on defaults, and the first save
+  creates a complete `config.toml` (T-0042). If a future change bundles the
+  example, update `datas` and the T-0042 seeding expectation.
+
+## Checks after implementation (Config TUI)
+
+- `pytest tests/test_tui.py tests/test_config.py tests/test_cli.py tests/test_stt_cli.py`
+- `ruff check src tests`
+- Manual smoke T-0050 / T-0058: real 80×24 terminal, resize to 60×10 and below
+  and back, `NO_COLOR`-equivalent (TERM without colour) run, `Ctrl-C` leaves
+  the shell sane, `git diff --stat` shows only the target `config.toml` with
+  comments intact.

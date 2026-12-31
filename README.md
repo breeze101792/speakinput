@@ -26,6 +26,8 @@ pip install -e ".[sherpa]"
 
 On first run `./start.sh` copies `config.example.toml` to `~/Library/Application Support/speakinput/config.toml` so you have a discoverable starting point. The program also runs fine with no config file at all — every value in `config.example.toml` is the same as the hard-coded default. Edit the copied file to customize, or leave it alone and use CLI flags (`-m`, `-g`, `-P`, `-S`, etc.) to override per-run. The config file is git-ignored; only `config.example.toml` is committed.
 
+`speakinput --tui` opens an interactive terminal editor for `config.toml`; `speakinput -C` opens it in `$VISUAL`/`$EDITOR` instead.
+
 **Want GPU acceleration?** Run `./setup.sh` once after `./start.sh` — it auto-detects your GPU, installs the right runtime, and rebuilds the whisper wheel against the matching backend. See [GPU acceleration](#gpu-acceleration) for what it does and the manual recipe for fine-grained control.
 
 Speak Input then checks whether the configured model file is present. If not, it downloads it from Hugging Face **at startup**, before the push-to-talk listener starts — you will not be surprised by a multi-hundred-MB download in the middle of a recording session. Subsequent runs reuse the cached model and start in seconds.
@@ -497,6 +499,7 @@ speakinput -d                     # debug mode: log every key event and transcri
 | ----- | --------------------- | ----------------------------------------------- |
 | `-c`  | `--config PATH`       | Path to config.toml                             |
 | `-C`  | `--edit-config`       | Open the config file in `$VISUAL`/`$EDITOR`/`vi` and exit (seeds from `config.example.toml` if missing) |
+| `--tui` | `--tui`             | Open an interactive terminal UI to edit the config file and exit (seeds from `config.example.toml` if missing; needs an interactive terminal) |
 | `--save-config` | `--save-config` | Save the effective settings (including `--engine` / `-m` / `-g` and other overrides) to the config file and exit |
 | `--engine NAME` | `--engine NAME` | Override the STT engine for this run (`whispercpp` / `faster_whisper` / `apple` / `sherpa_onnx`); profile models invalid for the new engine are remapped to its default |
 | `-m`  | `--model NAME`        | Override the **primary** profile's model (see `-L`). A model belonging to another engine (e.g. `qwen3-asr-0.6b`) switches to that engine automatically and remaps the other profile |

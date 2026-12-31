@@ -19,6 +19,7 @@ dependencies = [
     "pyperclip>=1.8",
     "platformdirs>=4",
     "opencc-python-reimplemented>=0.1.7",
+    "tomlkit>=0.13,<1",
 ]
 
 [project.optional-dependencies]

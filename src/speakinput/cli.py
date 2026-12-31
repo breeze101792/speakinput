@@ -10,8 +10,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-from speakinput.app import App
-from speakinput.audio import list_input_devices
 from speakinput.config import (
     VALID_ENGINES,
     VALID_LANGUAGES,
@@ -33,7 +31,20 @@ from speakinput.models import (
     models_for,
 )
 from speakinput.singleinstance import acquire as acquire_instance_lock
-from speakinput.silence import analyse_speech, trim_trailing_silence
+
+
+def App(*args, **kwargs):
+    """Lazy shim for `speakinput.app.App` (keeps `--tui` headless)."""
+    from speakinput.app import App as _App
+
+    return _App(*args, **kwargs)
+
+
+def list_input_devices():
+    """Lazy shim for `speakinput.audio.list_input_devices`."""
+    from speakinput.audio import list_input_devices as _list_input_devices
+
+    return _list_input_devices()
 
 
 def _model_sections() -> list[list[str]]:
@@ -112,6 +123,16 @@ def _build_parser() -> argparse.ArgumentParser:
             f"Open the config file in $VISUAL (else $EDITOR, else vi) and exit. "
             f"Uses --config if given, otherwise {default_config_path()}. "
             f"Seeds the file from config.example.toml if it doesn't exist yet."
+        ),
+    )
+    parser.add_argument(
+        "--tui",
+        action="store_true",
+        help=(
+            f"Open a terminal UI to edit the config file and exit. "
+            f"Uses --config if given, otherwise {default_config_path()}. "
+            f"Seeds the file from config.example.toml if it doesn't exist yet. "
+            f"Needs an interactive terminal."
         ),
     )
     parser.add_argument(
@@ -398,6 +419,20 @@ def _edit_config(target: Path | None) -> int:
     return result.returncode
 
 
+def _tui_config(target: Path | None) -> int:
+    """Open the interactive config editor and return its exit code."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(
+            "error: --tui needs an interactive terminal; "
+            "use -C/--edit-config to edit the file in $EDITOR",
+            file=sys.stderr,
+        )
+        return 1
+    from speakinput.tui import run_tui
+
+    return run_tui(target, _seed_example)
+
+
 def _diagnose(config: Config) -> int:
     import time
 
@@ -405,6 +440,7 @@ def _diagnose(config: Config) -> int:
 
     from speakinput.app import _build_transcribers
     from speakinput.audio import AudioRecorder
+    from speakinput.silence import analyse_speech, trim_trailing_silence
 
     # Bootstrap the primary profile's model the same way the live app
     # does, so a misconfigured `profile.primary.model` surfaces here
@@ -510,6 +546,8 @@ def main(argv: list[str] | None = None) -> int:
     # Short-circuit ahead of both.
     if args.edit_config:
         return _edit_config(args.config)
+    if args.tui:
+        return _tui_config(args.config)
 
     # Acquire the single-instance lock before any heavy work. If another
     # speakinput is already running, this exits 3 immediately. The fd is

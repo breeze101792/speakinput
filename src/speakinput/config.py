@@ -18,8 +18,12 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
+import stat
 import sys
+import tempfile
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
@@ -36,6 +40,68 @@ from speakinput.models import (
 )
 VALID_HOTKEYS = ("alt_r", "ctrl_r", "cmd_r", "shift_r", "caps_lock", "f12")
 VALID_ZH_CONVERSION = ("off", "simplified", "traditional")
+_PROFILE_FIELDS = (
+    "key",
+    "model",
+    "language",
+    "beam_size",
+    "zh_conversion",
+    "initial_prompt",
+)
+_SECTION_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("profile.primary", ("profile", "primary"), _PROFILE_FIELDS),
+    ("profile.secondary", ("profile", "secondary"), _PROFILE_FIELDS),
+    (
+        "audio",
+        ("audio",),
+        (
+            "device",
+            "sample_rate",
+            "silence_threshold",
+            "vad_noise_margin",
+            "vad_min_speech_ms",
+            "dead_mic_consecutive",
+            "auto_stop_seconds",
+            "prev_clip_window_seconds",
+            "pause_media",
+        ),
+    ),
+    ("inject", ("inject",), ("restore_clipboard_ms", "trailing_space", "backend")),
+    (
+        "transcribe",
+        ("transcribe",),
+        ("engine", "use_gpu", "gpu_device", "n_threads"),
+    ),
+    (
+        "recovery",
+        ("recovery",),
+        (
+            "transcribe_retries",
+            "transcribe_backoff_s",
+            "mic_failover_scan",
+            "mic_open_retries",
+            "injector_fallback",
+            "listener_restart_min_interval_s",
+            "transcribe_timeout_s",
+            "inject_timeout_s",
+            "busy_lock_timeout_s",
+        ),
+    ),
+)
+_FLOAT_FIELDS = frozenset(
+    {
+        "silence_threshold",
+        "vad_noise_margin",
+        "vad_min_speech_ms",
+        "auto_stop_seconds",
+        "prev_clip_window_seconds",
+        "transcribe_backoff_s",
+        "listener_restart_min_interval_s",
+        "transcribe_timeout_s",
+        "inject_timeout_s",
+        "busy_lock_timeout_s",
+    }
+)
 
 
 # --- embedded-software-engineer lexical bias -------------------------------
@@ -676,20 +742,151 @@ def default_config_path() -> Path:
     return Path(user_config_dir(APP_NAME, appauthor=False)) / "config.toml"
 
 
-def save_config(config: Config, path: Path) -> Path:
-    """Atomically write `config` as TOML to `path`."""
+def _atomic_write(path: Path, text: str) -> Path:
+    """Atomically write `text` to `path`, preserving symlinks and mode.
+
+    Returns the expanded path as supplied (not the resolved symlink target).
+    """
     path = Path(path).expanduser()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    target = path.resolve() if path.is_symlink() else path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+    )
+    tmp = Path(tmp_name)
     try:
-        tmp.write_text(config.to_toml(), encoding="utf-8")
-        os.replace(tmp, path)
-    finally:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        if target.exists():
+            mode = stat.S_IMODE(target.stat().st_mode)
+        else:
+            mode = 0o600
+        os.chmod(tmp, mode)
+        os.replace(tmp, target)
+    except BaseException:
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
+        raise
     return path
+
+
+def save_config(config: Config, path: Path) -> Path:
+    """Atomically write `config` as TOML to `path`."""
+    return _atomic_write(path, config.to_toml())
+
+
+def _lookup_table(doc: Any, keys: tuple[str, ...]) -> Any:
+    node: Any = doc
+    for key in keys:
+        if not isinstance(node, Mapping) or key not in node:
+            return None
+        node = node[key]
+    return node if isinstance(node, Mapping) else None
+
+
+def _field_value_equal(name: str, target: Any, orig: Any) -> bool:
+    if name in _FLOAT_FIELDS:
+        if isinstance(target, bool) or isinstance(orig, bool):
+            return False
+        if isinstance(target, (int, float)) and isinstance(orig, (int, float)):
+            return float(target) == float(orig)
+        return False
+    if isinstance(target, bool) != isinstance(orig, bool):
+        return False
+    return bool(target == orig)
+
+
+def _uses_crlf(text: str) -> bool:
+    return "\r\n" in text and "\n" not in text.replace("\r\n", "")
+
+
+def _new_section_table(
+    tomlkit_module: Any, section: str, field_names: tuple[str, ...], obj: Any
+) -> Any:
+    table = tomlkit_module.table()
+    for name in field_names:
+        value = getattr(obj, name)
+        if section == "audio" and name == "device" and value is None:
+            continue
+        if section == "transcribe" and name == "use_gpu" and value is None:
+            value = "auto"
+        elif name in _FLOAT_FIELDS:
+            value = float(value)
+        table[name] = value
+    return table
+
+
+def _attach_table(doc: Any, keys: tuple[str, ...], table: Any, tomlkit_module: Any) -> None:
+    if keys[0] == "profile":
+        if "profile" not in doc:
+            doc["profile"] = tomlkit_module.table()
+        doc["profile"][keys[1]] = table
+    else:
+        doc[keys[0]] = table
+
+
+def save_config_preserving(config: Config, path: Path, original_text: str) -> Path:
+    """Apply `config` to `original_text` in place, preserving comments.
+
+    Only keys whose target value differs from the loaded value are rewritten;
+    missing tables for present sections are created. The result is re-parsed
+    and must equal `config` before the file is replaced atomically.
+    """
+    import tomlkit
+
+    if original_text.strip():
+        doc = tomlkit.parse(original_text)
+        orig = Config.from_dict(tomllib.loads(original_text))
+    else:
+        doc = tomlkit.document()
+        orig = Config()
+
+    for section, keys, field_names in _SECTION_SPECS:
+        target_obj = getattr(config, keys[-1])
+        table = _lookup_table(doc, keys)
+        if target_obj is None:
+            if table is not None:
+                parent: Any = doc
+                for key in keys[:-1]:
+                    parent = parent[key]
+                del parent[keys[-1]]
+            continue
+        if table is None:
+            new_table = _new_section_table(tomlkit, section, field_names, target_obj)
+            _attach_table(doc, keys, new_table, tomlkit)
+            continue
+        orig_obj = getattr(orig, keys[-1])
+        for name in field_names:
+            target_value = getattr(target_obj, name)
+            orig_value = getattr(orig_obj, name) if orig_obj is not None else None
+            if _field_value_equal(name, target_value, orig_value):
+                continue
+            if section == "audio" and name == "device" and target_value is None:
+                if name in table:
+                    del table[name]
+                continue
+            if section == "transcribe" and name == "use_gpu" and target_value is None:
+                table[name] = "auto"
+                continue
+            if name in _FLOAT_FIELDS:
+                target_value = float(target_value)
+            table[name] = target_value
+
+    # tomlkit emits LF for lines it creates even when the file is CRLF, so
+    # normalise the whole body and drop trailing whitespace-only lines.
+    uses_crlf = _uses_crlf(original_text)
+    out = re.sub(r"(?:\n[ \t]*)+\Z", "", tomlkit.dumps(doc).replace("\r\n", "\n"))
+    if uses_crlf:
+        out = out.replace("\n", "\r\n") + "\r\n"
+    else:
+        out += "\n"
+    if Config.from_dict(tomllib.loads(out)) != config:
+        raise ValueError("internal error: preserved write did not round-trip")
+    return _atomic_write(path, out)
 
 
 def load_config(path: Path | None = None) -> tuple["Config", Path | None]:

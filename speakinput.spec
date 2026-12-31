@@ -35,6 +35,11 @@ HIDDEN_IMPORTS = [
     "pynput.mouse._xorg",
     # sounddevice pulls in _sounddevice via ctypes at runtime.
     "sounddevice",
+    # Config TUI: curses is a stdlib extension, tomlkit is imported lazily
+    # inside config.save_config_preserving.
+    "curses",
+    "_curses",
+    "tomlkit",
     # pywhispercpp's example directory adds a top-level `pywhispercpp.examples`
     # module that some libraries import speculatively. Skip — it's not used
     # by the app, and including it would pull numpy + whisper CLI into the

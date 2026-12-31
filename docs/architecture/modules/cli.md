@@ -66,3 +66,63 @@ vs engine mismatch therefore exits 1 before any download (REQ-STT-036).
 ## VERIFICATION
 
 T-0030, T-0031, T-0032, T-0033.
+
+## Config TUI additions (`--tui`, MOD-0005 delta)
+
+Feature: `docs/requirements/features/config-tui.md`; ADR-0005.
+
+- New long-only argument, added after `-C`:
+  `parser.add_argument("--tui", action="store_true", help=...)` with the
+  help text in `docs/ui/config-tui.md` §1.1. `-T` stays `--no-trailing-space`.
+- `main()` order:
+
+  ```
+  parse_args → logging
+  if args.list_devices: return _list_devices()
+  if args.list_models:  return _list_models()
+  if args.edit_config:  return _edit_config(args.config)   # -C wins over --tui
+  if args.tui:          return _tui_config(args.config)    # no lock, no load_config, no overrides
+  if not args.save_config: acquire_instance_lock()
+  load_config → overrides → validate → save-config / diagnose / App
+  ```
+
+  Other flags (`--engine`, `-m`, `-g`, `--save-config`, …) are ignored with
+  `--tui`, exactly as with `-C`. No mutual-exclusion error is introduced.
+- `_tui_config(target: Path | None) -> int`:
+  1. `if not (sys.stdin.isatty() and sys.stdout.isatty())`: stderr
+     `error: --tui needs an interactive terminal; use -C/--edit-config to edit the file in $EDITOR`,
+     return 1. This runs before importing `tui` and before touching any path.
+  2. `from speakinput.tui import run_tui` (lazy import).
+  3. `return run_tui(target, _seed_example)` — `_seed_example` is the existing
+     `cli` helper (uses `_example_config_path`, copies only when the target is
+     missing). `run_tui` does the module guards, path resolve/mkdir, seeding,
+     load, curses session and returns the exit code (MOD-0006).
+- `_resolve_config_target`, `_seed_example`, `_example_config_path`,
+  `_edit_config` are unchanged and remain the `-C` path.
+- Exit codes with `--tui`: 0 clean quit / confirmed discard / quit after a
+  successful save; 1 non-TTY, missing `curses`/`tomlkit`, `TERM` unset/dumb,
+  terminal setup failure, seed failure, unreadable/unparseable config,
+  unexpected exception; 130 `Ctrl-C`; 2 only from argparse; 3 never.
+- **Lazy imports (required by REQ-CFG-008):** the module top-level must not
+  import `speakinput.app`, `speakinput.audio`, or `speakinput.silence` (they
+  pull `transcriber`, `injector`, `hotkey`/`pynput`, `silence`/`numpy`,
+  `sounddevice`). Replace with shims that import on call:
+  - `def App(*args, **kwargs):` imports `speakinput.app.App` and returns
+    `App(*args, **kwargs)` (existing `monkeypatch.setattr(cli, "App", ...)`
+    keeps working);
+  - `def list_input_devices():` imports
+    `speakinput.audio.list_input_devices` and calls it (existing patch point
+    `cli.list_input_devices` keeps working);
+  - `analyse_speech` and `trim_trailing_silence` are imported inside
+    `_diagnose` only.
+  `acquire_instance_lock` (`singleinstance` → `os`, `sys`, `pathlib`,
+  `platformdirs`) stays a normal top-level import. `speakinput.config`,
+  `models`, `languages` stay top-level (stdlib + platformdirs only).
+  No other behaviour of `main()` changes.
+
+## VERIFICATION (TUI additions)
+
+T-0039, T-0040, T-0041, T-0042, T-0043, T-0044, T-0045, T-0058. Existing
+`test_cli.py` patch points (`cli.App`, `cli.list_input_devices`,
+`cli._example_config_path`, `cli._seed_example`, `cli.acquire_instance_lock`,
+`cli.load_config`, `cli.subprocess`) must keep working.

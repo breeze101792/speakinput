@@ -409,7 +409,7 @@ Tests are split by concern and platform:
 | `test_models.py`   | Model bootstrap, download, upgrade     | Cross-platform (mocked pywhispercpp) |
 | `test_silence.py`  | Silence trim, auto-stop watchdog       | Cross-platform |
 | `test_singleinstance.py` | Single-instance lockfile         | Cross-platform |
-| `test_cli.py`      | CLI flags, -C/--edit-config            | Cross-platform |
+| `test_cli.py`      | CLI flags, -C/--edit-config, --tui     | Cross-platform |
 | `test_media.py`    | MediaController, playerctl/nowplaying/osascript | Cross-platform (mocked subprocess) |
 | `test_feedback.py` | StderrFeedback, rumps feedback         | Cross-platform |
 | `test_mac_tap_heal.py` | CGEventTap self-heal monkey-patch | macOS-only (skipped elsewhere) |

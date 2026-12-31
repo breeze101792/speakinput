@@ -12,6 +12,12 @@
 | `-L`, `--list-models` | — | lists models grouped by engine; exits 0; no config/package/download needed |
 | `-D`, `--diagnose` | — | uses configured engine, model, gpu, threads for bootstrap and warmup |
 | `--save-config` | — | writes the effective config (after all overrides, validated) as TOML to the config path and exits 0; does not take the single-instance lock; failure to write exits 1 |
+| `--tui` | — | opens the terminal config editor on the config path (`-c` or default), seeds a missing file from `config.example.toml`, validates on save and writes comment-preserving; one-shot, no single-instance lock, works while the app runs, changes take effect on next start; requires stdin and stdout to be TTYs and `curses`+`tomlkit` importable; does not start the app or apply overrides; exits 0 clean quit/discard, 1 startup failure, 130 `Ctrl-C`; text and behaviour in `docs/ui/config-tui.md` |
+
+One-shot precedence: `-l`/`-L`, then `-C/--edit-config`, then `--tui`,
+then `--save-config` and app startup. `--tui` combined with other flags is
+not an error; the other flags are ignored, as with `-C`. `--tui` has no
+short form (`-T` is `--no-trailing-space`).
 
 Unchanged: `-c/--config`, `-C/--edit-config`, `-l/--list-devices`,
 `-g/--language`, `-P/--initial-prompt`, `-S/--silence-threshold`,
@@ -30,10 +36,11 @@ Unchanged: `-c/--config`, `-C/--edit-config`, `-l/--list-devices`,
 
 | Code | Meaning |
 |---|---|
-| 0 | success / one-shot action (`-L`, `-l`, `-C`) |
-| 1 | config error (TOML parse or validation, including engine/model mismatch) |
+| 0 | success / one-shot action (`-L`, `-l`, `-C`, `--tui` clean quit or discard) |
+| 1 | config error (TOML parse or validation, including engine/model mismatch); `--tui` startup failure (non-TTY, missing `curses`/`tomlkit`, terminal init, seed, parse, unexpected exception) |
 | 2 | argparse error; model error (`ModelNotFoundError`, `ModelDownloadError`) from startup or `--diagnose` |
-| 3 | another speakinput instance holds the lock |
+| 3 | another speakinput instance holds the lock (`--tui` never returns 3) |
+| 130 | `--tui` only: `Ctrl-C`, immediate, no dialog, terminal restored |
 
 ## Output streams
 
@@ -42,3 +49,7 @@ Unchanged: `-c/--config`, `-C/--edit-config`, `-l/--list-devices`,
 - Model bootstrap lines (`checking model`, `downloading ...`, progress,
   `model ready`, `[info] ...`, `[transcribe] ...`): stderr.
 - Errors: `config error: ...` or `model error: ...` on stderr.
+- `--tui`: the screen is drawn on stdout only (curses); every startup error
+  (`error: ...`, `config error: ...`, the `use -C/--edit-config ...` hint) and
+  an unexpected-exception message go to stderr. Exact strings in
+  `docs/ui/config-tui.md` §1.2 and §10.

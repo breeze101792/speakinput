@@ -4,6 +4,8 @@
 #   cp config.example.toml ~/Library/Application\ Support/speakinput/config.toml
 # or use the helper from the project root:
 #   ./start.sh          # does the copy for you if config.toml is missing
+# or edit it interactively:
+#   speakinput --tui    # terminal UI editor; speakinput -C opens it in $EDITOR
 #
 # Every field shown here is the default the program uses when no config
 # file is present.

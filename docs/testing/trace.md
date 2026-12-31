@@ -91,3 +91,73 @@
 Every REQ has at least one T; every T maps to at least one REQ.
 Unverified until run: real-model behaviour in T-0036 (accuracy, latency,
 language switching, zero prompt leakage on the actual 0.6B model).
+
+## Traceability — Config TUI (REQ-CFG ↔ T-0039..T-0058)
+
+### REQ → T
+
+| REQ | Tests |
+|---|---|
+| REQ-CFG-001 | T-0039, T-0045 |
+| REQ-CFG-002 | T-0039, T-0042 |
+| REQ-CFG-003 | T-0039 |
+| REQ-CFG-004 | T-0040 |
+| REQ-CFG-005 | T-0041 |
+| REQ-CFG-006 | T-0042 |
+| REQ-CFG-007 | T-0043, T-0044 |
+| REQ-CFG-008 | T-0040, T-0045 |
+| REQ-CFG-009 | T-0046 |
+| REQ-CFG-010 | T-0047 |
+| REQ-CFG-011 | T-0048 |
+| REQ-CFG-012 | T-0048 |
+| REQ-CFG-013 | T-0046, T-0049 |
+| REQ-CFG-014 | T-0046, T-0049 |
+| REQ-CFG-015 | T-0049 |
+| REQ-CFG-016 | T-0050, T-0053 |
+| REQ-CFG-017 | T-0051 |
+| REQ-CFG-018 | T-0047 |
+| REQ-CFG-019 | T-0052 |
+| REQ-CFG-020 | T-0052 |
+| REQ-CFG-021 | T-0044, T-0053 |
+| REQ-CFG-022 | T-0053 |
+| REQ-CFG-023 | T-0054, T-0055 |
+| REQ-CFG-024 | T-0043, T-0056 |
+| REQ-CFG-025 | T-0056, T-0057 |
+| REQ-CFG-026 | T-0042, T-0057 |
+| REQ-CFG-027 | T-0057 |
+| REQ-CFG-028 | T-0058 |
+| REQ-CFG-029 | T-0058 |
+| REQ-CFG-030 | T-0058 |
+| REQ-CFG-031 | T-0041, T-0058 |
+| REQ-CFG-032 | T-0050 |
+| REQ-CFG-033 | T-0058 |
+| REQ-CFG-034 | T-0039, T-0058 |
+
+### T → REQ
+
+| T | REQ-CFG |
+|---|---|
+| T-0039 | 001, 002, 003, 034 |
+| T-0040 | 004, 008 |
+| T-0041 | 005, 031 |
+| T-0042 | 002, 006, 026 |
+| T-0043 | 007, 024 (BOM) |
+| T-0044 | 007, 021 |
+| T-0045 | 001, 008 |
+| T-0046 | 009, 013, 014 |
+| T-0047 | 010, 018 |
+| T-0048 | 011, 012 |
+| T-0049 | 013, 014, 015 |
+| T-0050 | 016, 032 (real-terminal rendering/resize: manual, unverified) |
+| T-0051 | 017 |
+| T-0052 | 019, 020 |
+| T-0053 | 016, 021, 022 |
+| T-0054 | 023 |
+| T-0055 | 023 |
+| T-0056 | 024, 025 |
+| T-0057 | 025, 026, 027 |
+| T-0058 | 028, 029, 030, 031, 033, 034 (real-terminal smoke: manual, unverified) |
+
+Every REQ-CFG has at least one T; every T-0039..T-0058 maps to at least one
+REQ-CFG. Unverified until run: the real-terminal rendering/colour/resize
+smoke in T-0050 and T-0058.

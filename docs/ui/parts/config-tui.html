@@ -1,0 +1,774 @@
+<!doctype html>
+<html lang="en" class="theme-dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>config-tui — part mockups — speakinput</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+:root {
+  /* geometry + type tokens (docs/ui/guidelines.md §4, §6) */
+  --tui-cols: 80;
+  --tui-rows: 24;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --fs-term: 13px;
+  --lh-term: 1.38;
+  --fs-ui: 15px;
+  --lh-ui: 1.55;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --border-w: 1px;
+  --page-max: 1480px;
+  --measure: 74ch;
+  --board-pad-x: 14px;
+  --board-pad-y: 12px;
+}
+.theme-dark {
+  color-scheme: dark;
+  --page-bg: #0d1014;
+  --page-fg: #d8dee5;
+  --page-muted: #8e98a5;
+  --page-faint: #5f6975;
+  --panel-bg: #151a21;
+  --panel-line: #262d37;
+  --accent: #8ab4f8;
+  --accent-ink: #0d1014;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 8px 24px rgba(0, 0, 0, .28);
+  /* terminal emulation: default fg/bg + ANSI red/green of a dark terminal theme */
+  --term-bg: #11151b;
+  --term-fg: #d8dee5;
+  --term-red: #e56b6f;
+  --term-green: #8fce7e;
+  --term-frame: #3a424e;
+}
+.theme-light {
+  color-scheme: light;
+  --page-bg: #f4f1e8;
+  --page-fg: #1f2328;
+  --page-muted: #59626e;
+  --page-faint: #8a8f98;
+  --panel-bg: #fbf9f3;
+  --panel-line: #ddd6c6;
+  --accent: #1f5fbf;
+  --accent-ink: #ffffff;
+  --shadow: 0 1px 2px rgba(60, 48, 20, .10), 0 8px 24px rgba(60, 48, 20, .10);
+  --term-bg: #fbf9f3;
+  --term-fg: #1f2328;
+  --term-red: #b3261e;
+  --term-green: #2e7d32;
+  --term-frame: #b9b2a1;
+}
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--page-bg);
+  color: var(--page-fg);
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  -webkit-font-smoothing: antialiased;
+}
+code, kbd { font-family: var(--font-mono); font-size: .92em; }
+code { background: color-mix(in srgb, var(--page-fg) 9%, transparent); padding: 1px 5px; border-radius: var(--radius-sm); }
+a { color: var(--accent); text-underline-offset: 3px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+
+.wrap { max-width: var(--page-max); margin: 0 auto; padding: 0 var(--space-5); }
+.page-head { padding: var(--space-7) 0 var(--space-5); border-bottom: var(--border-w) solid var(--panel-line); }
+.eyebrow { margin: 0 0 var(--space-2); font-family: var(--font-mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--page-muted); }
+h1 { margin: 0 0 var(--space-3); font-size: clamp(1.5rem, 2.4vw, 2rem); line-height: 1.2; letter-spacing: -.01em; }
+.lede { margin: 0; max-width: var(--measure); color: var(--page-muted); }
+.lede strong { color: var(--page-fg); font-weight: 600; }
+.head-grid { display: flex; flex-wrap: wrap; gap: var(--space-5); align-items: flex-end; justify-content: space-between; }
+.toolbar { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.btn {
+  appearance: none; border: var(--border-w) solid var(--panel-line); background: var(--panel-bg);
+  color: var(--page-fg); font: inherit; font-size: 14px; padding: 7px 14px; border-radius: var(--radius-md);
+  cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: var(--space-2);
+}
+.btn:hover { border-color: var(--accent); color: var(--accent); }
+.btn[aria-pressed="true"] { border-color: var(--accent); }
+
+.legend { margin: var(--space-5) 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: 13px; color: var(--page-muted); }
+.legend li { display: inline-flex; align-items: center; gap: var(--space-2); }
+.legend .k { font-family: var(--font-mono); color: var(--page-fg); }
+
+.toc { padding: var(--space-4) 0; border-bottom: var(--border-w) solid var(--panel-line); }
+.toc ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.toc a { display: inline-block; padding: 3px 10px; border: var(--border-w) solid var(--panel-line); border-radius: 999px; font-size: 13px; text-decoration: none; color: var(--page-fg); font-family: var(--font-mono); }
+.toc a:hover { border-color: var(--accent); color: var(--accent); }
+
+main { padding: var(--space-5) 0 var(--space-7); }
+.state { padding: var(--space-6) 0 var(--space-5); border-bottom: var(--border-w) solid var(--panel-line); }
+.state:last-child { border-bottom: 0; }
+.state-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-4); }
+.state-head h2 { margin: 0; font-size: 1.05rem; line-height: 1.35; font-weight: 650; letter-spacing: -.005em; }
+.state-n { font-family: var(--font-mono); font-size: 13px; color: var(--accent); margin-right: var(--space-2); }
+.src { margin: 0; font-family: var(--font-mono); font-size: 12.5px; color: var(--page-muted); }
+.themes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 700px), 1fr)); gap: var(--space-4); align-items: start; }
+.board { margin: 0; min-width: 0; }
+.board figcaption { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); font-family: var(--font-mono); font-size: 12px; color: var(--page-muted); }
+.tag { display: inline-block; padding: 1px 8px; border: var(--border-w) solid var(--panel-line); border-radius: 999px; color: var(--page-fg); background: var(--panel-bg); }
+.tag-note { color: var(--page-muted); }
+.board-scroll { overflow-x: auto; border-radius: var(--radius-md); }
+.note { margin: var(--space-4) 0 0; max-width: var(--measure); color: var(--page-muted); font-size: 14px; }
+.page-foot { padding: var(--space-5) 0 var(--space-7); border-top: var(--border-w) solid var(--panel-line); color: var(--page-muted); font-size: 13px; }
+
+/* Terminal emulation (guidelines.md §3, §12) */
+.screen {
+  margin: 0;
+  padding: var(--board-pad-y) var(--board-pad-x);
+  background: var(--term-bg);
+  color: var(--term-fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-term);
+  line-height: var(--lh-term);
+  font-variant-ligatures: none;
+  font-kerning: none;
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+  tab-size: 1;
+  border: var(--border-w) solid var(--term-frame);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow);
+  width: max-content;
+  max-width: none;
+  display: inline-block;
+  vertical-align: top;
+}
+.t-base { color: var(--term-fg); background: var(--term-bg); }
+.t-strong { color: var(--term-fg); font-weight: 700; }
+.t-sel { background: var(--term-fg); color: var(--term-bg); font-weight: 700; }
+.t-caret { background: var(--term-fg); color: var(--term-bg); }
+.t-edit { text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; color: var(--term-fg); }
+.t-danger { color: var(--term-red); font-weight: 700; }
+.t-ok { color: var(--term-green); font-weight: 700; }
+.no-color .t-danger, .no-color .t-ok { color: var(--term-fg); }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="page-head">
+  <p class="eyebrow">speakinput · ui parts · config-tui</p>
+  <h1>config-tui state boards</h1>
+  <p class="lede">Terminal-styled boards for the <code>speakinput --tui</code> config editor.
+  Each board is the cell grid the curses code draws: <strong>80 columns × 24 rows</strong> unless the caption says otherwise.
+  Spec: <code>docs/ui/config-tui.md</code>. Tokens, attributes and glyphs: <code>docs/ui/guidelines.md</code>.
+  Every glyph is ASCII; meaning is never carried by colour alone.</p>
+  <ul class="legend" aria-label="Token roles shown on this page">
+    <li><span class="k">.t-strong</span> pair 0 + A_BOLD</li>
+    <li><span class="k">.t-sel</span> pair 0 + A_REVERSE + A_BOLD</li>
+    <li><span class="k">.t-caret</span> pair 0 + A_REVERSE</li>
+    <li><span class="k">.t-edit</span> pair 0 + A_UNDERLINE</li>
+    <li><span class="k">.t-danger</span> pair 1 (red) + A_BOLD, glyph “!”</li>
+    <li><span class="k">.t-ok</span> pair 2 (green) + A_BOLD, word “saved”</li>
+  </ul>
+</header>
+<nav class="toc" aria-label="State boards"><ol>
+<li><a href="#idle">01 Idle · picker focused</a></li>
+<li><a href="#focus-text">02 Text field focused</a></li>
+<li><a href="#focus-bool">03 Bool field focused</a></li>
+<li><a href="#picker-popup">04 Picker popup</a></li>
+<li><a href="#text-edit">05 Text editing</a></li>
+<li><a href="#validation-error">06 Validation error</a></li>
+<li><a href="#saved">07 Saved status</a></li>
+<li><a href="#confirm-discard">08 Confirm discard</a></li>
+<li><a href="#secondary-off">09 Secondary off</a></li>
+<li><a href="#min-size">10 Minimum 60x10</a></li>
+<li><a href="#too-small">11 Too small 47x8</a></li>
+<li><a href="#no-colour">12 No-colour fallback</a></li>
+</ol></nav>
+<main>
+<section class="state" id="idle">
+  <div class="state-head"><h2><span class="state-n">01</span>Idle screen — Transcribe section, picker field focused</h2><p class="src">config-tui.md §2 · §5.1 · §5.2</p></div>
+  <div class="themes">
+    <figure class="board"><figcaption><span class="tag">dark</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-dark"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ 1 Primary  2 Secondary  3 Audio  4 Inject  <span class="t-sel">5 Transcribe</span>  6 Recovery            
+<span class="t-sel">&gt; engine                            whispercpp                                  </span>
+  use_gpu                           auto                                        
+  gpu_device                        0                                           
+  n_threads                         0                                           
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Engine for speech recognition; changing it may reset profile models.            
+default: whispercpp  values: whispercpp | faster_whisper | apple | sherpa_onnx  
+                                                                                
+                                                                                
+                                                                                
+<span class="t-strong"> Up/Down</span> move  <span class="t-strong">Left/Right</span> change  <span class="t-strong">Enter</span> open/edit  <span class="t-strong">Tab</span> section  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit  </pre></div></figure>
+    <figure class="board"><figcaption><span class="tag">light</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-light"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ 1 Primary  2 Secondary  3 Audio  4 Inject  <span class="t-sel">5 Transcribe</span>  6 Recovery            
+<span class="t-sel">&gt; engine                            whispercpp                                  </span>
+  use_gpu                           auto                                        
+  gpu_device                        0                                           
+  n_threads                         0                                           
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Engine for speech recognition; changing it may reset profile models.            
+default: whispercpp  values: whispercpp | faster_whisper | apple | sherpa_onnx  
+                                                                                
+                                                                                
+                                                                                
+<span class="t-strong"> Up/Down</span> move  <span class="t-strong">Left/Right</span> change  <span class="t-strong">Enter</span> open/edit  <span class="t-strong">Tab</span> section  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit  </pre></div></figure>
+  </div>
+</section>
+<section class="state" id="focus-text">
+  <div class="state-head"><h2><span class="state-n">02</span>Text field focused — initial_prompt</h2><p class="src">config-tui.md §5.1 · §5.6</p></div>
+  <div class="themes">
+    <figure class="board"><figcaption><span class="tag">dark</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-dark"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ <span class="t-sel">1 Primary</span>  2 Secondary  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+  key                               alt_r                                       
+  model                             small                                       
+  language                          auto                                        
+  beam_size                         1                                           
+  zh_conversion                     traditional                                 
+<span class="t-sel">&gt; initial_prompt                    C, C++, Rust, assembly, embedded, firmwar.. </span>
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Vocabulary bias for the decoder; empty disables the prompt.                     
+default: built-in vocabulary prompt (901 chars)  empty disables the prompt      
+                                                                                
+                                                                                
+                                                                                
+<span class="t-strong"> Up/Down</span> move  <span class="t-strong">Left/Right</span> change  <span class="t-strong">Enter</span> open/edit  <span class="t-strong">Tab</span> section  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit  </pre></div></figure>
+    <figure class="board"><figcaption><span class="tag">light</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-light"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ <span class="t-sel">1 Primary</span>  2 Secondary  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+  key                               alt_r                                       
+  model                             small                                       
+  language                          auto                                        
+  beam_size                         1                                           
+  zh_conversion                     traditional                                 
+<span class="t-sel">&gt; initial_prompt                    C, C++, Rust, assembly, embedded, firmwar.. </span>
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Vocabulary bias for the decoder; empty disables the prompt.                     
+default: built-in vocabulary prompt (901 chars)  empty disables the prompt      
+                                                                                
+                                                                                
+                                                                                
+<span class="t-strong"> Up/Down</span> move  <span class="t-strong">Left/Right</span> change  <span class="t-strong">Enter</span> open/edit  <span class="t-strong">Tab</span> section  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit  </pre></div></figure>
+  </div>
+</section>
+<section class="state" id="focus-bool">
+  <div class="state-head"><h2><span class="state-n">03</span>Bool field focused — trailing_space</h2><p class="src">config-tui.md §5.1 · §5.3</p></div>
+  <div class="themes">
+    <figure class="board"><figcaption><span class="tag">dark</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-dark"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ 1 Primary  2 Secondary  3 Audio  <span class="t-sel">4 Inject</span>  5 Transcribe  6 Recovery            
+  restore_clipboard_ms              50                                          
+<span class="t-sel">&gt; trailing_space                    [x]                                         </span>
+  backend                           auto                                        
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Append one space after each transcript; turn off for code editors.              
+default: on                                                                     
+                                                                                
+                                                                                
+                                                                                
+<span class="t-strong"> Up/Down</span> move  <span class="t-strong">Left/Right</span> change  <span class="t-strong">Enter</span> open/edit  <span class="t-strong">Tab</span> section  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit  </pre></div></figure>
+    <figure class="board"><figcaption><span class="tag">light</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-light"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ 1 Primary  2 Secondary  3 Audio  <span class="t-sel">4 Inject</span>  5 Transcribe  6 Recovery            
+  restore_clipboard_ms              50                                          
+<span class="t-sel">&gt; trailing_space                    [x]                                         </span>
+  backend                           auto                                        
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Append one space after each transcript; turn off for code editors.              
+default: on                                                                     
+                                                                                
+                                                                                
+                                                                                
+<span class="t-strong"> Up/Down</span> move  <span class="t-strong">Left/Right</span> change  <span class="t-strong">Enter</span> open/edit  <span class="t-strong">Tab</span> section  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit  </pre></div></figure>
+  </div>
+</section>
+<section class="state" id="picker-popup">
+  <div class="state-head"><h2><span class="state-n">04</span>Picker popup open — model (whispercpp, current = small)</h2><p class="src">config-tui.md §6.1</p></div>
+  <div class="themes">
+    <figure class="board"><figcaption><span class="tag">dark</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-dark"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ <span class="t-sel">1 Primary</span>  2 Secondary  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+  key                               alt_r                                       
+<span class="t-sel">&gt; model                             small                                       </span>
+  language                          auto                                        
+  beam_size    + <span class="t-strong">model</span> -----------------------------------------+               
+  zh_conversion|   tiny.en              English-only            |               
+  initial_promp|   base.en              English-only            |ded, firmwar.. 
+               |   small.en             English-only            |               
+               |   tiny                 multilingual            |               
+               |   base                 multilingual            |               
+               |<span class="t-sel"> &gt; small                multilingual            </span>|               
+               |   medium               multilingual            |               
+               |   large-v3             multilingual            |               
+               |   large-v3-turbo       multilingual            |               
+               |   large-v3-turbo-q5_0  multilingual, quantised |               
+               |   large-v3-turbo-q8_0  multilingual, quantised |               
+---------------+------------------------------------------------+---------------
+Speech model; must be valid for the engine on the Transcribe tab.               
+default: small  values: tiny.en | base.en | small.en | tiny | base | small |    
+medium | large-v3 | large-v3-turbo | large-v3-turbo-q5_0 | large-v3-turbo-q8_0  
+                                                                                
+                                                                                
+<span class="t-strong"> Up/Down</span> choose  <span class="t-strong">PgUp/PgDn</span> page  <span class="t-strong">Enter</span> accept  <span class="t-strong">Esc</span> cancel                       </pre></div></figure>
+    <figure class="board"><figcaption><span class="tag">light</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-light"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ <span class="t-sel">1 Primary</span>  2 Secondary  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+  key                               alt_r                                       
+<span class="t-sel">&gt; model                             small                                       </span>
+  language                          auto                                        
+  beam_size    + <span class="t-strong">model</span> -----------------------------------------+               
+  zh_conversion|   tiny.en              English-only            |               
+  initial_promp|   base.en              English-only            |ded, firmwar.. 
+               |   small.en             English-only            |               
+               |   tiny                 multilingual            |               
+               |   base                 multilingual            |               
+               |<span class="t-sel"> &gt; small                multilingual            </span>|               
+               |   medium               multilingual            |               
+               |   large-v3             multilingual            |               
+               |   large-v3-turbo       multilingual            |               
+               |   large-v3-turbo-q5_0  multilingual, quantised |               
+               |   large-v3-turbo-q8_0  multilingual, quantised |               
+---------------+------------------------------------------------+---------------
+Speech model; must be valid for the engine on the Transcribe tab.               
+default: small  values: tiny.en | base.en | small.en | tiny | base | small |    
+medium | large-v3 | large-v3-turbo | large-v3-turbo-q5_0 | large-v3-turbo-q8_0  
+                                                                                
+                                                                                
+<span class="t-strong"> Up/Down</span> choose  <span class="t-strong">PgUp/PgDn</span> page  <span class="t-strong">Enter</span> accept  <span class="t-strong">Esc</span> cancel                       </pre></div></figure>
+  </div>
+</section>
+<section class="state" id="text-edit">
+  <div class="state-head"><h2><span class="state-n">05</span>Text editing — in-place, caret on the comma after “Rust”, right clip marker</h2><p class="src">config-tui.md §5.6</p></div>
+  <div class="themes">
+    <figure class="board"><figcaption><span class="tag">dark</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-dark"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ <span class="t-sel">1 Primary</span>  2 Secondary  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+  key                               alt_r                                       
+  model                             small                                       
+  language                          auto                                        
+  beam_size                         1                                           
+  zh_conversion                     traditional                                 
+<span class="t-strong">&gt;</span> <span class="t-strong">initial_prompt</span>                    <span class="t-edit">C, C++, Rust</span><span class="t-caret">,</span><span class="t-edit"> assembly, embedded, firmware</span>&gt; 
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Vocabulary bias for the decoder; empty disables the prompt.                     
+default: built-in vocabulary prompt (901 chars)  empty disables the prompt      
+                                                                                
+                                                                                
+ editing initial_prompt - 901 chars                                             
+<span class="t-strong"> Enter</span> accept  <span class="t-strong">Esc</span> cancel  <span class="t-strong">Left/Right</span> cursor  <span class="t-strong">Ctrl-U</span> clear                      </pre></div></figure>
+    <figure class="board"><figcaption><span class="tag">light</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-light"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ <span class="t-sel">1 Primary</span>  2 Secondary  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+  key                               alt_r                                       
+  model                             small                                       
+  language                          auto                                        
+  beam_size                         1                                           
+  zh_conversion                     traditional                                 
+<span class="t-strong">&gt;</span> <span class="t-strong">initial_prompt</span>                    <span class="t-edit">C, C++, Rust</span><span class="t-caret">,</span><span class="t-edit"> assembly, embedded, firmware</span>&gt; 
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Vocabulary bias for the decoder; empty disables the prompt.                     
+default: built-in vocabulary prompt (901 chars)  empty disables the prompt      
+                                                                                
+                                                                                
+ editing initial_prompt - 901 chars                                             
+<span class="t-strong"> Enter</span> accept  <span class="t-strong">Esc</span> cancel  <span class="t-strong">Left/Right</span> cursor  <span class="t-strong">Ctrl-U</span> clear                      </pre></div></figure>
+  </div>
+</section>
+<section class="state" id="validation-error">
+  <div class="state-head"><h2><span class="state-n">06</span>Validation refused — offending field selected (language)</h2><p class="src">config-tui.md §7.2 · §7.4</p></div>
+  <div class="themes">
+    <figure class="board"><figcaption><span class="tag">dark</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-dark"> <span class="t-strong">*</span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ <span class="t-sel">1 Primary</span>  2 Secondary  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+  key                               alt_r                                       
+  model                             small.en                                    
+<span class="t-sel">&gt; language                          ! zh                                        </span>
+  beam_size                         1                                           
+  zh_conversion                     traditional                                 
+  initial_prompt                    C, C++, Rust, assembly, embedded, firmwar.. 
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Spoken language; auto detects each utterance, explicit skips detection.         
+default: auto  values: auto | en | zh | ja                                      
+<span class="t-danger">! profile.primary: model 'small.en' is English-only; set language to 'en' or</span>    
+<span class="t-danger">  'auto', or pick a multilingual model.</span>                                         
+ <span class="t-danger">!</span> <span class="t-danger">not saved: validation failed</span>                                                 
+<span class="t-strong"> Up/Down</span> move  <span class="t-strong">Left/Right</span> change  <span class="t-strong">Enter</span> open/edit  <span class="t-strong">Tab</span> section  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit  </pre></div></figure>
+    <figure class="board"><figcaption><span class="tag">light</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-light"> <span class="t-strong">*</span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ <span class="t-sel">1 Primary</span>  2 Secondary  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+  key                               alt_r                                       
+  model                             small.en                                    
+<span class="t-sel">&gt; language                          ! zh                                        </span>
+  beam_size                         1                                           
+  zh_conversion                     traditional                                 
+  initial_prompt                    C, C++, Rust, assembly, embedded, firmwar.. 
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Spoken language; auto detects each utterance, explicit skips detection.         
+default: auto  values: auto | en | zh | ja                                      
+<span class="t-danger">! profile.primary: model 'small.en' is English-only; set language to 'en' or</span>    
+<span class="t-danger">  'auto', or pick a multilingual model.</span>                                         
+ <span class="t-danger">!</span> <span class="t-danger">not saved: validation failed</span>                                                 
+<span class="t-strong"> Up/Down</span> move  <span class="t-strong">Left/Right</span> change  <span class="t-strong">Enter</span> open/edit  <span class="t-strong">Tab</span> section  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit  </pre></div></figure>
+  </div>
+</section>
+<section class="state" id="saved">
+  <div class="state-head"><h2><span class="state-n">07</span>Saved — status with reminder, clean header</h2><p class="src">config-tui.md §7.3</p></div>
+  <div class="themes">
+    <figure class="board"><figcaption><span class="tag">dark</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-dark"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ <span class="t-sel">1 Primary</span>  2 Secondary  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+  key                               alt_r                                       
+  model                             small                                       
+  language                          auto                                        
+<span class="t-sel">&gt; beam_size                         4                                           </span>
+  zh_conversion                     traditional                                 
+  initial_prompt                    C, C++, Rust, assembly, embedded, firmwar.. 
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Decoder beam width: 1 = greedy (fastest), 2-10 = beam search.                   
+default: 1  range: 1..10                                                        
+                                                                                
+                                                                                
+ <span class="t-ok">+</span> <span class="t-ok">saved</span> .../speakinput/config.toml       changes take effect on the next start 
+<span class="t-strong"> Up/Down</span> move  <span class="t-strong">Left/Right</span> change  <span class="t-strong">Enter</span> open/edit  <span class="t-strong">Tab</span> section  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit  </pre></div></figure>
+    <figure class="board"><figcaption><span class="tag">light</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-light"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ <span class="t-sel">1 Primary</span>  2 Secondary  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+  key                               alt_r                                       
+  model                             small                                       
+  language                          auto                                        
+<span class="t-sel">&gt; beam_size                         4                                           </span>
+  zh_conversion                     traditional                                 
+  initial_prompt                    C, C++, Rust, assembly, embedded, firmwar.. 
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Decoder beam width: 1 = greedy (fastest), 2-10 = beam search.                   
+default: 1  range: 1..10                                                        
+                                                                                
+                                                                                
+ <span class="t-ok">+</span> <span class="t-ok">saved</span> .../speakinput/config.toml       changes take effect on the next start 
+<span class="t-strong"> Up/Down</span> move  <span class="t-strong">Left/Right</span> change  <span class="t-strong">Enter</span> open/edit  <span class="t-strong">Tab</span> section  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit  </pre></div></figure>
+  </div>
+</section>
+<section class="state" id="confirm-discard">
+  <div class="state-head"><h2><span class="state-n">08</span>Confirm-discard dialog — q pressed with unsaved changes</h2><p class="src">config-tui.md §6.2</p></div>
+  <div class="themes">
+    <figure class="board"><figcaption><span class="tag">dark</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-dark"> <span class="t-strong">*</span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ <span class="t-sel">1 Primary</span>  2 Secondary  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+  key                               alt_r                                       
+  model                             small                                       
+  language                          auto                                        
+<span class="t-sel">&gt; beam_size                         4                                           </span>
+  zh_conversion                     traditional                                 
+  initial_prompt                    C, C++, Rust, assembly, embedded, firmwar.. 
+                     + <span class="t-strong">unsaved changes</span> ------------------+                      
+                     |                                   |                      
+                     | Discard unsaved changes and quit? |                      
+                     |                                   |                      
+                     | <span class="t-strong"> y</span>  discard and quit              |                      
+                     | <span class="t-strong"> n</span>  keep editing                  |                      
+                     +-----------------------------------+                      
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Decoder beam width: 1 = greedy (fastest), 2-10 = beam search.                   
+default: 1  range: 1..10                                                        
+                                                                                
+                                                                                
+ <span class="t-strong">*</span> <span class="t-strong">unsaved changes - press s to save</span>                                            
+<span class="t-strong"> y</span> discard and quit   <span class="t-strong">n / Esc</span> keep editing                                      </pre></div></figure>
+    <figure class="board"><figcaption><span class="tag">light</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-light"> <span class="t-strong">*</span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ <span class="t-sel">1 Primary</span>  2 Secondary  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+  key                               alt_r                                       
+  model                             small                                       
+  language                          auto                                        
+<span class="t-sel">&gt; beam_size                         4                                           </span>
+  zh_conversion                     traditional                                 
+  initial_prompt                    C, C++, Rust, assembly, embedded, firmwar.. 
+                     + <span class="t-strong">unsaved changes</span> ------------------+                      
+                     |                                   |                      
+                     | Discard unsaved changes and quit? |                      
+                     |                                   |                      
+                     | <span class="t-strong"> y</span>  discard and quit              |                      
+                     | <span class="t-strong"> n</span>  keep editing                  |                      
+                     +-----------------------------------+                      
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Decoder beam width: 1 = greedy (fastest), 2-10 = beam search.                   
+default: 1  range: 1..10                                                        
+                                                                                
+                                                                                
+ <span class="t-strong">*</span> <span class="t-strong">unsaved changes - press s to save</span>                                            
+<span class="t-strong"> y</span> discard and quit   <span class="t-strong">n / Esc</span> keep editing                                      </pre></div></figure>
+  </div>
+</section>
+<section class="state" id="secondary-off">
+  <div class="state-head"><h2><span class="state-n">09</span>Secondary profile disabled — disabled rows use the “-” gutter</h2><p class="src">config-tui.md §5.8</p></div>
+  <div class="themes">
+    <figure class="board"><figcaption><span class="tag">dark</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-dark"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ 1 Primary  <span class="t-sel">2 Secondary</span>  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+<span class="t-sel">&gt; enabled                           [ ]                                         </span>
+- key                               cmd_r                                       
+- model                             small                                       
+- language                          zh                                          
+- beam_size                         1                                           
+- zh_conversion                     traditional                                 
+- initial_prompt                    C, C++, Rust, assembly, embedded, firmwar.. 
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Add the secondary profile; off removes [profile.secondary] on save.             
+default: off                                                                    
+                                                                                
+                                                                                
+                                                                                
+<span class="t-strong"> Up/Down</span> move  <span class="t-strong">Left/Right</span> change  <span class="t-strong">Enter</span> open/edit  <span class="t-strong">Tab</span> section  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit  </pre></div></figure>
+    <figure class="board"><figcaption><span class="tag">light</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-light"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ 1 Primary  <span class="t-sel">2 Secondary</span>  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+<span class="t-sel">&gt; enabled                           [ ]                                         </span>
+- key                               cmd_r                                       
+- model                             small                                       
+- language                          zh                                          
+- beam_size                         1                                           
+- zh_conversion                     traditional                                 
+- initial_prompt                    C, C++, Rust, assembly, embedded, firmwar.. 
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Add the secondary profile; off removes [profile.secondary] on save.             
+default: off                                                                    
+                                                                                
+                                                                                
+                                                                                
+<span class="t-strong"> Up/Down</span> move  <span class="t-strong">Left/Right</span> change  <span class="t-strong">Enter</span> open/edit  <span class="t-strong">Tab</span> section  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit  </pre></div></figure>
+  </div>
+</section>
+<section class="state" id="min-size">
+  <div class="state-head"><h2><span class="state-n">10</span>Minimum usable size — 60x10, Recovery scrolled, compact tabs and footer</h2><p class="src">config-tui.md §2.1 · §8 · §11</p></div>
+  <div class="themes">
+    <figure class="board"><figcaption><span class="tag">dark</span><span class="tag-note">60×10 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-dark"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>             .../speakinput/config.toml 
+ 1 Prim  2 Sec  3 Audio  4 Inject  5 Transc  <span class="t-sel">6 Recov</span>        
+  transcribe_retries          2                             
+  transcribe_backoff_s        0.5                           
+<span class="t-sel">&gt; mic_failover_scan           [x]                           </span>
+  mic_open_retries            2                            <span class="t-strong">v</span>
+------------------------------------------------------------
+Scan all input devices when the configured mic disappears.  
+                                                            
+<span class="t-strong"> ^v</span> move  <span class="t-strong">&lt;&gt;</span> change  <span class="t-strong">Enter</span> open  <span class="t-strong">Tab</span> sect  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit   </pre></div></figure>
+    <figure class="board"><figcaption><span class="tag">light</span><span class="tag-note">60×10 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-light"> <span class="t-strong"> </span> <span class="t-strong">speakinput config</span>             .../speakinput/config.toml 
+ 1 Prim  2 Sec  3 Audio  4 Inject  5 Transc  <span class="t-sel">6 Recov</span>        
+  transcribe_retries          2                             
+  transcribe_backoff_s        0.5                           
+<span class="t-sel">&gt; mic_failover_scan           [x]                           </span>
+  mic_open_retries            2                            <span class="t-strong">v</span>
+------------------------------------------------------------
+Scan all input devices when the configured mic disappears.  
+                                                            
+<span class="t-strong"> ^v</span> move  <span class="t-strong">&lt;&gt;</span> change  <span class="t-strong">Enter</span> open  <span class="t-strong">Tab</span> sect  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit   </pre></div></figure>
+  </div>
+</section>
+<section class="state" id="too-small">
+  <div class="state-head"><h2><span class="state-n">11</span>Too-small terminal — 47x8, below the 60x10 minimum</h2><p class="src">config-tui.md §8</p></div>
+  <div class="themes">
+    <figure class="board"><figcaption><span class="tag">dark</span><span class="tag-note">47×8 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-dark"><span class="t-strong"> too small: need at least 60x10, have 47x8</span>     
+ enlarge the terminal, or press q to quit      
+                                               
+                                               
+                                               
+                                               
+                                               
+                                               </pre></div></figure>
+    <figure class="board"><figcaption><span class="tag">light</span><span class="tag-note">47×8 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-light"><span class="t-strong"> too small: need at least 60x10, have 47x8</span>     
+ enlarge the terminal, or press q to quit      
+                                               
+                                               
+                                               
+                                               
+                                               
+                                               </pre></div></figure>
+  </div>
+</section>
+<section class="state" id="no-colour">
+  <div class="state-head"><h2><span class="state-n">12</span>No-colour fallback — validation state with colour pairs disabled</h2><p class="src">guidelines.md §3 · config-tui.md §11</p></div>
+  <div class="themes">
+    <figure class="board"><figcaption><span class="tag">dark · no colour pairs</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-dark no-color"> <span class="t-strong">*</span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ <span class="t-sel">1 Primary</span>  2 Secondary  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+  key                               alt_r                                       
+  model                             small.en                                    
+<span class="t-sel">&gt; language                          ! zh                                        </span>
+  beam_size                         1                                           
+  zh_conversion                     traditional                                 
+  initial_prompt                    C, C++, Rust, assembly, embedded, firmwar.. 
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Spoken language; auto detects each utterance, explicit skips detection.         
+default: auto  values: auto | en | zh | ja                                      
+<span class="t-danger">! profile.primary: model 'small.en' is English-only; set language to 'en' or</span>    
+<span class="t-danger">  'auto', or pick a multilingual model.</span>                                         
+ <span class="t-danger">!</span> <span class="t-danger">not saved: validation failed</span>                                                 
+<span class="t-strong"> Up/Down</span> move  <span class="t-strong">Left/Right</span> change  <span class="t-strong">Enter</span> open/edit  <span class="t-strong">Tab</span> section  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit  </pre></div></figure>
+    <figure class="board"><figcaption><span class="tag">light · no colour pairs</span><span class="tag-note">80×24 cells</span></figcaption><div class="board-scroll"><pre class="screen t-base theme-light no-color"> <span class="t-strong">*</span> <span class="t-strong">speakinput config</span>       ~/Library/Application Support/speakinput/config.toml 
+ <span class="t-sel">1 Primary</span>  2 Secondary  3 Audio  4 Inject  5 Transcribe  6 Recovery            
+  key                               alt_r                                       
+  model                             small.en                                    
+<span class="t-sel">&gt; language                          ! zh                                        </span>
+  beam_size                         1                                           
+  zh_conversion                     traditional                                 
+  initial_prompt                    C, C++, Rust, assembly, embedded, firmwar.. 
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+--------------------------------------------------------------------------------
+Spoken language; auto detects each utterance, explicit skips detection.         
+default: auto  values: auto | en | zh | ja                                      
+<span class="t-danger">! profile.primary: model 'small.en' is English-only; set language to 'en' or</span>    
+<span class="t-danger">  'auto', or pick a multilingual model.</span>                                         
+ <span class="t-danger">!</span> <span class="t-danger">not saved: validation failed</span>                                                 
+<span class="t-strong"> Up/Down</span> move  <span class="t-strong">Left/Right</span> change  <span class="t-strong">Enter</span> open/edit  <span class="t-strong">Tab</span> section  <span class="t-strong">s</span> save  <span class="t-strong">q</span> quit  </pre></div></figure>
+  </div>
+</section>
+<p class="note">Phone-width board: not applicable. The part lives in a terminal, not on a phone;
+the only responsive axis is terminal size (board 10 shows the 60×10 minimum, board 11 the too-small message).</p>
+</main>
+<footer class="page-foot">Sources: docs/ui/config-tui.md · docs/ui/guidelines.md · docs/ui/README.md</footer>
+</div>
+</body>
+</html>
